@@ -79,6 +79,7 @@
   <h1>💼 Mes fiches de paie &amp; impôts</h1>
   <nav id="nav"></nav>
   <span class="sp"></span>
+  <button class="btn sec sm" onclick="syncClick()" title="Synchroniser PC ↔ iPhone">🔄 Synchro</button>
   <label style="margin:0">Année des revenus
     <select id="yearSel" style="width:auto;margin-left:6px"></select></label>
 </header>
@@ -120,8 +121,13 @@ function load(){
   try{ const d = JSON.parse(localStorage.getItem(LS_KEY)); if(d) return Object.assign(blank(), d); }catch(e){}
   return blank();
 }
-function blank(){ return { payslips:[], years:{}, params:JSON.parse(JSON.stringify(DEFAULT_PARAMS)), names:{1:'Déclarant 1',2:'Déclarant 2'} }; }
-function save(){ localStorage.setItem(LS_KEY, JSON.stringify(db)); }
+function blank(){ return { payslips:[], years:{}, params:JSON.parse(JSON.stringify(DEFAULT_PARAMS)), names:{1:'Déclarant 1',2:'Déclarant 2'}, deleted:{} }; }
+// Enregistre localement, puis (sur PC) met à jour le fichier de synchronisation quelques secondes plus tard
+function saveLocal(){ localStorage.setItem(LS_KEY, JSON.stringify(db)); }
+function save(){ saveLocal(); scheduleSync(); }
+// Horodatage des modifications : sert à savoir quelle version garder lors de la synchronisation
+const now = () => Date.now();
+function touchYear(y){ yearCfg(y)._t = now(); }
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 function pickDefaultYear(){
   const ys = [...new Set(db.payslips.map(p=>p.year))].sort();
@@ -129,15 +135,21 @@ function pickDefaultYear(){
 }
 
 // IndexedDB pour conserver les PDF originaux
+// (magasin « kv » : mémorise le fichier de synchronisation choisi sur PC)
 const idb = new Promise((res,rej)=>{
-  const r = indexedDB.open('fdp-pdfs',1);
-  r.onupgradeneeded = ()=> r.result.createObjectStore('pdf');
+  const r = indexedDB.open('fdp-pdfs',2);
+  r.onupgradeneeded = ()=>{ const d=r.result;
+    if(!d.objectStoreNames.contains('pdf')) d.createObjectStore('pdf');
+    if(!d.objectStoreNames.contains('kv')) d.createObjectStore('kv'); };
   r.onsuccess = ()=> res(r.result); r.onerror = ()=> rej(r.error);
 });
 async function pdfPut(id, blob){ const d=await idb; return new Promise((res,rej)=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').put(blob,id);t.oncomplete=res;t.onerror=()=>rej(t.error);}); }
 async function pdfGet(id){ const d=await idb; return new Promise((res,rej)=>{const q=d.transaction('pdf').objectStore('pdf').get(id);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);}); }
 async function pdfDel(id){ const d=await idb; return new Promise(res=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').delete(id);t.oncomplete=res;}); }
 async function pdfClear(){ const d=await idb; return new Promise(res=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').clear();t.oncomplete=res;}); }
+async function kvGet(k){ const d=await idb; return new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);}); }
+async function kvSet(k,v){ const d=await idb; return new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error);}); }
+async function kvDel(k){ const d=await idb; return new Promise(res=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').delete(k);t.oncomplete=res;}); }
 
 /* ===================== Utilitaires ===================== */
 const eur = n => (Number(n)||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
@@ -222,7 +234,7 @@ async function importFiles(files){
     const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant:'1',
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
       netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes:'', fileName:f.name,
-      toCheck:true, pdfId:uid() };
+      toCheck:true, pdfId:uid(), updatedAt:now() };
     await pdfPut(p.pdfId, f);
     db.payslips.push(p); added.push(p);
   }
@@ -315,6 +327,7 @@ async function delPayslip(id){
   const p = db.payslips.find(x=>x.id===id);
   if(!confirm(`Supprimer la fiche ${MONTHS[p.month-1]} ${p.year} (${p.employer}) ?`)) return;
   if(p.pdfId) await pdfDel(p.pdfId);
+  db.deleted[id] = now();   // garde une trace pour supprimer aussi la fiche sur l'autre appareil
   db.payslips = db.payslips.filter(x=>x.id!==id); save(); render();
 }
 
@@ -348,7 +361,7 @@ function editPayslip(id){
 function closeModal(){ $('#modalRoot').innerHTML=''; }
 function savePayslip(id){
   const g = k => $('#f_'+k).value;
-  const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false };
+  const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false, updatedAt:now() };
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','heuresSup','cumulNetImposable']) data[k] = g(k)==='' ? '' : num(g(k));
   const dup = db.payslips.find(x=>x.id!==id && x.year===data.year && x.month===data.month && x.employer===data.employer && x.declarant===data.declarant);
   if(dup && !confirm('Une fiche existe déjà pour ce mois et cet employeur. Enregistrer quand même ?')) return;
@@ -428,8 +441,8 @@ function renderTax(){
     <p class="muted">Estimation simplifiée (barème progressif, quotient familial et son plafonnement, décote). Ne tient pas compte des réductions/crédits d'impôt (dons, emploi à domicile, garde d'enfants…), des acomptes hors salaire ni de la contribution sur les hauts revenus. Le simulateur officiel d'impots.gouv.fr fait foi.</p>
   </div>`;
 }
-function setCfg(k,v){ yearCfg(year)[k]=v; if(k==='couple'){ const c=yearCfg(year); c.parts=Math.max(c.parts, v?2:1); if(!v && c.parts===2) c.parts=1; } save(); render(); }
-function setFR(d,v){ yearCfg(year).fraisReels[d]=v; save(); render(); }
+function setCfg(k,v){ yearCfg(year)[k]=v; if(k==='couple'){ const c=yearCfg(year); c.parts=Math.max(c.parts, v?2:1); if(!v && c.parts===2) c.parts=1; } touchYear(year); save(); render(); }
+function setFR(d,v){ yearCfg(year).fraisReels[d]=v; touchYear(year); save(); render(); }
 
 /* ===================== Calculateur de frais kilométriques ===================== */
 function kmBareme(y){ return paramsFor(y).p.km || KM_DEFAULT; }   // anciens barèmes enregistrés sans « km »
@@ -512,7 +525,7 @@ function kmApply(){
   const c = yearCfg(year), r = kmCalc(kmDraft, year);
   c.km ??= {}; c.km[kmDecl] = kmDraft;
   c.fraisReels[kmDecl] = Math.round(r.total);
-  save(); closeModal(); render();
+  touchYear(year); save(); closeModal(); render();
 }
 
 /* ===================== Paramètres ===================== */
@@ -520,8 +533,8 @@ function renderSettings(){
   const {p, exact, from} = paramsFor(year);
   $('#app').innerHTML = `
   <div class="card"><h2>Déclarants</h2><div class="grid">
-    <div><label>Nom déclarant 1</label><input value="${esc(db.names[1])}" onchange="db.names[1]=this.value;save()"></div>
-    <div><label>Nom déclarant 2 (conjoint·e)</label><input value="${esc(db.names[2])}" onchange="db.names[2]=this.value;save()"></div>
+    <div><label>Nom déclarant 1</label><input value="${esc(db.names[1])}" onchange="db.names[1]=this.value;db.names._t=now();save()"></div>
+    <div><label>Nom déclarant 2 (conjoint·e)</label><input value="${esc(db.names[2])}" onchange="db.names[2]=this.value;db.names._t=now();save()"></div>
   </div></div>
   <div class="card"><h2>Barème fiscal — revenus ${year}</h2>
     ${exact?'':`<div class="box">Pas de barème enregistré pour ${year} : valeurs reprises de ${from}. Modifiez puis enregistrez pour créer le barème ${year}.</div>`}
@@ -543,6 +556,7 @@ function renderSettings(){
     <div class="grid" style="margin-top:12px"><div><label>Majoration véhicule électrique (ex. 0.20)</label><input id="km_elec" inputmode="decimal" value="${(p.km||KM_DEFAULT).elecMaj}"></div></div>
     <div class="row" style="margin-top:14px"><span class="sp"></span><button class="btn" onclick="saveParams()">Enregistrer le barème ${year}</button></div>
   </div>
+  ${syncCard()}
   <div class="card"><h2>Sauvegarde</h2>
     <p class="muted">Toutes vos données restent sur cet appareil, dans l'application (rien n'est envoyé sur internet). ⚠️ Si vous supprimez l'icône de l'écran d'accueil, les données sont effacées : exportez régulièrement une sauvegarde (« Exporter avec les PDF » → Enregistrer dans Fichiers / iCloud Drive).</p>
     <p class="muted">Dernière sauvegarde exportée : <b>${db.lastBackup ? new Date(db.lastBackup).toLocaleDateString('fr-FR') : 'jamais'}</b></p>
@@ -566,19 +580,25 @@ function saveParams(){
     const T = oldKm[type];
     np.km[type] = { bornes:[...T.bornes], rows:Object.fromEntries(Object.entries(T.rows).map(([cv,row],ri)=>[cv, row.map((_,i)=>num($(`#km_${type}_${ri}_${i}`).value))])) };
   }
-  db.params[year]=np; save(); render(); alert(`Barème des revenus ${year} enregistré.`);
+  np._t = now(); db.params[year]=np; save(); render(); alert(`Barème des revenus ${year} enregistré.`);
 }
 async function download(name, content, type){
   const file = new File([content], name, {type});
   if(navigator.canShare && navigator.canShare({files:[file]})){
-    try{ await navigator.share({files:[file], title:name}); return; }catch(e){ if(e.name==='AbortError') return; }
+    try{ await navigator.share({files:[file], title:name}); return true; }catch(e){ if(e.name==='AbortError') return false; }
   }
   const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  return true;
 }
 const blobToB64 = b => new Promise(r=>{const f=new FileReader(); f.onload=()=>r(f.result); f.readAsDataURL(b);});
-async function exportJSON(withPdf){
+// Copie complète des données (avec les PDF encodés si demandé)
+async function buildExport(withPdf){
   const out = JSON.parse(JSON.stringify(db));
   if(withPdf){ out.pdfs={}; for(const p of db.payslips) if(p.pdfId){ const b=await pdfGet(p.pdfId); if(b) out.pdfs[p.pdfId]=await blobToB64(b); } }
+  return out;
+}
+async function exportJSON(withPdf){
+  const out = await buildExport(withPdf);
   await download(`fiches-de-paie-sauvegarde-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(out), 'application/json');
   db.lastBackup = Date.now(); save(); render();
 }
@@ -601,10 +621,151 @@ async function importJSON(file){
 }
 async function wipe(){
   if(!confirm('Effacer définitivement toutes les fiches, PDF et réglages de ce navigateur ?')) return;
-  await pdfClear(); localStorage.removeItem(LS_KEY); db = blank(); year = new Date().getFullYear(); render();
+  await pdfClear(); localStorage.removeItem(LS_KEY); db = blank(); year = new Date().getFullYear();
+  // Coupe aussi la synchronisation, sinon les données reviendraient depuis le fichier partagé
+  syncHandle = null; await kvDel('syncHandle'); localStorage.removeItem(SYNC_LAST); syncMsg = '';
+  render();
+}
+
+/* ===================== Synchronisation PC ↔ iPhone ===================== */
+// Principe : un fichier JSON partagé (iCloud Drive ou OneDrive). Chaque appareil fusionne ce fichier
+// avec ses propres données (la modification la plus récente gagne), puis réécrit le fichier.
+// Rien ne passe par GitHub ni par un serveur.
+const SYNC_NAME = 'fiches-de-paie-synchro.json';
+const SYNC_LAST = 'fdp-sync-last';
+const hasFS = 'showOpenFilePicker' in window;   // PC (Edge / Chrome) : accès direct au fichier
+let syncHandle = null, syncBusy = false, syncTimer = null, syncMsg = '', iosMerged = false;
+
+// Fusionne les données d'un autre appareil dans les données locales
+async function mergeData(r){
+  const res = {added:0, updated:0, removed:0, settings:0};
+  // Suppressions connues des deux côtés
+  const del = Object.assign({}, db.deleted);
+  for(const [id,t] of Object.entries(r.deleted||{})) del[id] = Math.max(del[id]||0, t);
+  // Fiches : union, la version la plus récente gagne
+  const localIds = new Set(db.payslips.map(p=>p.id));
+  const map = new Map(db.payslips.map(p=>[p.id,p]));
+  for(const p of r.payslips){
+    const l = map.get(p.id);
+    if(!l){ map.set(p.id,p); res.added++; }
+    else if((p.updatedAt||0) > (l.updatedAt||0)){ map.set(p.id,p); res.updated++; }
+  }
+  // Fiches supprimées sur l'un des appareils (sauf si modifiées après la suppression)
+  for(const [id,p] of [...map]) if(del[id] && del[id] >= (p.updatedAt||0)){
+    map.delete(id);
+    if(localIds.has(id)){ res.removed++; if(p.pdfId) await pdfDel(p.pdfId); } else res.added--;
+  }
+  db.payslips = [...map.values()]; db.deleted = del;
+  // Réglages par année et barèmes : le plus récent gagne
+  for(const k of ['years','params']) for(const [y,v] of Object.entries(r[k]||{})){
+    const l = db[k][y];
+    if(!l || (v._t||0) > (l._t||0)){ db[k][y] = v; res.settings++; }
+  }
+  if((r.names?._t||0) > (db.names._t||0)){ db.names = r.names; res.settings++; }
+  db.lastBackup = Math.max(db.lastBackup||0, r.lastBackup||0) || undefined;
+  // PDF manquants sur cet appareil
+  for(const p of db.payslips){
+    const src = r.pdfs?.[p.pdfId];
+    if(p.pdfId && typeof src==='string' && src.startsWith('data:') && !(await pdfGet(p.pdfId)))
+      await pdfPut(p.pdfId, await (await fetch(src)).blob());
+  }
+  saveLocal();
+  return res;
+}
+function syncSummary(r){
+  const parts = [];
+  if(r.added) parts.push(`${r.added} fiche(s) ajoutée(s)`);
+  if(r.updated) parts.push(`${r.updated} mise(s) à jour`);
+  if(r.removed) parts.push(`${r.removed} supprimée(s)`);
+  if(r.settings) parts.push('réglages mis à jour');
+  return '✅ Synchronisé' + (parts.length ? ' : ' + parts.join(', ') : ' (rien de nouveau)') + '.';
+}
+function syncStatusText(){
+  const last = +localStorage.getItem(SYNC_LAST);
+  return `${esc(syncMsg)} Dernière synchronisation : <b>${last ? new Date(last).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}) : 'jamais'}</b>`;
+}
+function renderSyncStatus(){ const e = $('#syncStatus'); if(e) e.innerHTML = syncStatusText(); }
+function afterSync(r){ syncMsg = syncSummary(r); if(r.added||r.updated||r.removed||r.settings) render(); else renderSyncStatus(); }
+function readSyncText(txt){
+  const d = JSON.parse(txt);
+  if(!Array.isArray(d.payslips)) throw new Error("ce n'est pas un fichier de l'application");
+  return d;
+}
+
+// --- PC : fichier mémorisé, synchronisé automatiquement ---
+function scheduleSync(){ if(!syncHandle) return; clearTimeout(syncTimer); syncTimer = setTimeout(()=>syncNow(false), 2000); }
+async function syncPermission(interactive){
+  const o = {mode:'readwrite'};
+  if(await syncHandle.queryPermission(o) === 'granted') return true;
+  return interactive && (await syncHandle.requestPermission(o)) === 'granted';
+}
+async function syncNow(interactive){
+  if(!syncHandle){ if(interactive) syncClick(); return; }
+  if(syncBusy) return; syncBusy = true;
+  try{
+    if(!await syncPermission(interactive)){ syncMsg = '⚠️ Autorisation nécessaire : touchez « 🔄 ».'; renderSyncStatus(); return; }
+    const txt = await (await syncHandle.getFile()).text();
+    const r = txt.trim() ? await mergeData(readSyncText(txt)) : {added:0,updated:0,removed:0,settings:0};
+    const out = JSON.stringify(await buildExport(true));
+    if(out !== txt){ const w = await syncHandle.createWritable(); await w.write(out); await w.close(); }   // n'écrit que si nécessaire
+    localStorage.setItem(SYNC_LAST, now());
+    afterSync(r);
+  }catch(e){ console.error(e); syncMsg = '❌ Échec de la synchronisation : ' + e.message + '.'; renderSyncStatus(); }
+  finally{ syncBusy = false; }
+}
+async function pickSyncFile(create){
+  const types = [{description:'Synchronisation fiches de paie', accept:{'application/json':['.json']}}];
+  try{
+    syncHandle = create ? await showSaveFilePicker({suggestedName:SYNC_NAME, types})
+                        : (await showOpenFilePicker({types}))[0];
+  }catch(e){ if(e.name!=='AbortError') alert('Impossible de choisir ce fichier : '+e.message); return; }
+  await kvSet('syncHandle', syncHandle);
+  await syncNow(true); render();
+}
+async function forgetSync(){
+  if(!confirm('Arrêter la synchronisation sur cet appareil ? (Vos données et le fichier ne sont pas effacés.)')) return;
+  syncHandle = null; await kvDel('syncHandle'); syncMsg = ''; render();
+}
+
+// --- iPhone : ① ouvrir le fichier (récupère les modifs du PC), ② l'enregistrer (envoie les siennes) ---
+async function iosSyncOpen(file){
+  if(!file) return;
+  try{ const r = await mergeData(readSyncText(await file.text())); iosMerged = true; afterSync(r); render(); }
+  catch(e){ alert('Fichier de synchronisation illisible : ' + e.message); }
+}
+async function iosSyncSave(){
+  const ok = await download(SYNC_NAME, JSON.stringify(await buildExport(true)), 'application/json');
+  if(ok === false) return;
+  localStorage.setItem(SYNC_LAST, now()); iosMerged = false;
+  syncMsg = '✅ Fichier enregistré.'; render();
+}
+
+function syncCard(){
+  const intro = `<p class="muted">Le PC et l'iPhone partagent un fichier <b>${SYNC_NAME}</b> rangé dans <b>iCloud Drive</b> (ou OneDrive). Chaque appareil y fusionne ses données : les fiches ajoutées, modifiées ou supprimées d'un côté se retrouvent de l'autre. Rien ne passe par internet en dehors de votre propre iCloud.</p>`;
+  const pc = syncHandle
+    ? `<p>Fichier synchronisé : <b>${esc(syncHandle.name)}</b> — mis à jour automatiquement à chaque modification et à chaque retour dans l'application.</p>
+       <div class="row"><button class="btn" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="pickSyncFile(false)">Changer de fichier</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
+    : `<div class="row"><button class="btn" onclick="pickSyncFile(false)">Choisir le fichier existant</button><button class="btn sec" onclick="pickSyncFile(true)">Créer le fichier de synchro</button></div>
+       <p class="muted">Rangez-le dans le dossier <b>iCloud Drive</b> du PC (application « iCloud pour Windows »). Si l'iPhone a déjà créé le fichier, choisissez « fichier existant ».</p>`;
+  const ios = `<div class="row">
+      <label class="btn ${iosMerged?'sec':''}" style="margin:0;${iosMerged?'color:var(--ink)':''}">① Ouvrir le fichier de synchro<input type="file" accept=".json,application/json" hidden onchange="iosSyncOpen(this.files[0])"></label>
+      <button class="btn ${iosMerged?'':'sec'}" onclick="iosSyncSave()">② Enregistrer le fichier synchronisé</button></div>
+    <p class="muted">① récupère les modifications du PC (choisissez le fichier dans iCloud Drive). ② y renvoie celles de l'iPhone : « Enregistrer dans Fichiers » → même dossier iCloud Drive → <b>remplacer</b> l'ancien fichier.<br>Première fois : faites seulement ② pour créer le fichier.</p>`;
+  return `<div class="card" id="sync"><h2>🔄 Synchronisation PC ↔ iPhone</h2>${intro}${hasFS ? pc : ios}<p class="muted" id="syncStatus">${syncStatusText()}</p></div>`;
+}
+function syncClick(){
+  if(hasFS && syncHandle) return syncNow(true);
+  tab = 'settings'; render(); $('#sync')?.scrollIntoView({behavior:'smooth'});
+}
+async function initSync(){
+  if(!hasFS) return;
+  try{ syncHandle = (await kvGet('syncHandle')) || null; }catch(e){ syncHandle = null; }
+  if(syncHandle){ await syncNow(false); if(tab==='settings') render(); }
+  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') syncNow(false); });
 }
 
 render();
+initSync();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if(navigator.storage && navigator.storage.persist) navigator.storage.persist();
 </script>
