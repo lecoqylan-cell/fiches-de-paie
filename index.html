@@ -356,8 +356,19 @@ function parsePayslip(lines, {ocr=false, employers=[]}={}){
       if(c){ r.cumulNetImposable = c.v; break; }
     }
   }
-  r.netAvantImpot = findAmount(lines, /NET A PAYER AVANT IMPOT|NET AVANT IMPOT/, {strict});
+  // (« ET A PAYER AVANT IMPOT » : le N initial est parfois perdu par l'OCR)
+  r.netAvantImpot = findAmount(lines, /\bN?ET A PAYER AVANT IMPOT|NET AVANT IMPOT/, {strict});
   r.netPaye = findAmount(lines, /NET A PAYER|NET PAYE|NET VERSE/, {exclude:/AVANT/, strict});
+  if(r.netPaye == null){
+    // Montant imprimé SOUS l'intitulé (« Net à payer au salarié (En Euros) », dans un cadre) : l'OCR le rattache
+    // souvent à une ligne voisine. On prend le montant en fin de ligne dans les 4 lignes suivantes.
+    const i = lines.findIndex(l=>{ const n = norm(l); return /NET A PAYER|NET PAYE|NET VERSE/.test(n) && !/AVANT/.test(n); });
+    if(i >= 0) for(const l of lines.slice(i+1, i+5)){
+      const m = norm(l).match(/(\d[\d ]*[.,]\d{2})\W*$/);
+      const a = m && amountsPos(m[1], strict)[0];
+      if(a && (!r.brut || (a.v > r.brut * 0.3 && a.v < r.brut * 1.5))){ r.netPaye = a.v; break; }
+    }
+  }
   // Prélèvement à la source : montant qui suit le taux ; sinon le 1er montant plausible (≠ base, ≠ cumul de fin de ligne)
   const ref = r.netImposable || r.brut;
   const pl = lineAmounts(lines, [/PRELEVE A LA SOURCE|PRELEVEMENT A LA SOURCE/, /IMPOT SUR LE REVENU/, /\bPAS\b/],
@@ -374,11 +385,13 @@ function parsePayslip(lines, {ocr=false, employers=[]}={}){
   // Contrôles de cohérence (surtout utiles après OCR) : on préfère un champ vide à un montant faux
   if(r.pas != null && ref && r.pas >= ref * 0.45) r.pas = null;                          // a pris la base, pas l'impôt
   if(r.brut != null && r.netImposable && r.brut < r.netImposable * 0.9) r.brut = null;    // brut forcément ≥ net
-  if(r.netAvantImpot != null && r.brut && r.netAvantImpot > r.brut) r.netAvantImpot = null;
-  if(r.netPaye != null && r.brut && r.netPaye > r.brut * 1.05) r.netPaye = null;
+  // (le net peut dépasser le brut avec une prime non soumise, ex. prime de partage de la valeur : marge large)
+  if(r.netAvantImpot != null && r.brut && r.netAvantImpot > r.brut * 1.5) r.netAvantImpot = null;
+  if(r.netPaye != null && r.brut && r.netPaye > r.brut * 1.5) r.netPaye = null;
   if(r.cumulNetImposable != null && r.netImposable && r.cumulNetImposable < r.netImposable) r.cumulNetImposable = null;
   // Montant manquant déduit des deux autres : net payé = net avant impôt − prélèvement (si cohérent)
   if(r.netPaye == null && r.netAvantImpot != null && r.pas != null){ r.netPaye = round2(r.netAvantImpot - r.pas); r.derived.push('net payé'); }
+  else if(r.netAvantImpot == null && r.netPaye != null && r.pas != null){ r.netAvantImpot = round2(r.netPaye + r.pas); r.derived.push('net avant impôt'); }
   else if(r.netAvantImpot != null && r.netPaye != null){
     // Prélèvement absent ou incohérent avec « net avant impôt − net payé » : on prend la différence si plausible
     const d = round2(r.netAvantImpot - r.netPaye);
