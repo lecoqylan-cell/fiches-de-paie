@@ -628,7 +628,7 @@ async function wipe(){
 }
 
 /* ===================== Synchronisation PC ↔ iPhone ===================== */
-// Principe : un fichier JSON partagé (iCloud Drive ou OneDrive). Chaque appareil fusionne ce fichier
+// Principe : un fichier JSON partagé (NAS, iCloud Drive ou OneDrive). Chaque appareil fusionne ce fichier
 // avec ses propres données (la modification la plus récente gagne), puis réécrit le fichier.
 // Rien ne passe par GitHub ni par un serveur.
 const SYNC_NAME = 'fiches-de-paie-synchro.json';
@@ -741,16 +741,17 @@ async function iosSyncSave(){
 }
 
 function syncCard(){
-  const intro = `<p class="muted">Le PC et l'iPhone partagent un fichier <b>${SYNC_NAME}</b> rangé dans <b>iCloud Drive</b> (ou OneDrive). Chaque appareil y fusionne ses données : les fiches ajoutées, modifiées ou supprimées d'un côté se retrouvent de l'autre. Rien ne passe par internet en dehors de votre propre iCloud.</p>`;
+  const intro = `<p class="muted">Le PC et l'iPhone partagent un fichier <b>${SYNC_NAME}</b> rangé dans un dossier commun : votre <b>NAS</b> (recommandé), iCloud Drive ou OneDrive. Chaque appareil y fusionne ses données : les fiches ajoutées, modifiées ou supprimées d'un côté se retrouvent de l'autre. Avec un NAS, rien ne sort de chez vous.</p>`;
   const pc = syncHandle
     ? `<p>Fichier synchronisé : <b>${esc(syncHandle.name)}</b> — mis à jour automatiquement à chaque modification et à chaque retour dans l'application.</p>
        <div class="row"><button class="btn" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="pickSyncFile(false)">Changer de fichier</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
     : `<div class="row"><button class="btn" onclick="pickSyncFile(false)">Choisir le fichier existant</button><button class="btn sec" onclick="pickSyncFile(true)">Créer le fichier de synchro</button></div>
-       <p class="muted">Rangez-le dans le dossier <b>iCloud Drive</b> du PC (application « iCloud pour Windows »). Si l'iPhone a déjà créé le fichier, choisissez « fichier existant ».</p>`;
+       <p class="muted">Rangez-le sur le <b>NAS</b>, via un lecteur réseau (Explorateur → clic droit sur « Ce PC » → « Connecter un lecteur réseau » → <code>\\\\IP-du-NAS\\partage</code>), ou dans iCloud Drive. Si l'iPhone a déjà créé le fichier, choisissez « fichier existant ».</p>`;
   const ios = `<div class="row">
       <label class="btn ${iosMerged?'sec':''}" style="margin:0;${iosMerged?'color:var(--ink)':''}">① Ouvrir le fichier de synchro<input type="file" accept=".json,application/json" hidden onchange="iosSyncOpen(this.files[0])"></label>
       <button class="btn ${iosMerged?'':'sec'}" onclick="iosSyncSave()">② Enregistrer le fichier synchronisé</button></div>
-    <p class="muted">① récupère les modifications du PC (choisissez le fichier dans iCloud Drive). ② y renvoie celles de l'iPhone : « Enregistrer dans Fichiers » → même dossier iCloud Drive → <b>remplacer</b> l'ancien fichier.<br>Première fois : faites seulement ② pour créer le fichier.</p>`;
+    <p class="muted">① récupère les modifications du PC : choisissez le fichier sur le NAS (rubrique « Partagés ») ou dans iCloud Drive. ② y renvoie celles de l'iPhone : « Enregistrer dans Fichiers » → même dossier → <b>remplacer</b> l'ancien fichier.<br>Première fois : faites seulement ② pour créer le fichier.</p>
+    <p class="muted">📡 NAS : ajoutez-le une fois dans l'app Fichiers (« … » → « Se connecter au serveur » → <code>smb://IP-du-NAS</code>). Il n'est accessible que sur le Wi-Fi de la maison.</p>`;
   return `<div class="card" id="sync"><h2>🔄 Synchronisation PC ↔ iPhone</h2>${intro}${hasFS ? pc : ios}<p class="muted" id="syncStatus">${syncStatusText()}</p></div>`;
 }
 function syncClick(){
