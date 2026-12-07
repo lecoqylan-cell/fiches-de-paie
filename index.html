@@ -470,8 +470,19 @@ const LEAVE_FIELDS = [['acq','Acquis'],['pris','Pris'],['solde','Solde']];
 const leaveNums = s => (s.match(/-?\d+[.,]\d{1,2}(?!\d)/g) || []).map(x=>+x.replace(',', '.')).map(v=>v >= -40 && v <= 70 ? v : null);
 // Vrai si le compteur est cohérent : acquis − pris = solde
 const leaveOk = c => !!c && LEAVE_FIELDS.every(([f])=>typeof c[f] === 'number') && Math.abs(c.acq - c.pris - c.solde) < 0.05;
+// Nombres d'une ligne « une valeur par colonne », en réparant les pertes de virgule de l'OCR :
+// « 9 00 » → 9,00 · « 1270 » → 12,70 · « 000 » → 0 · entiers acceptés (« jrs 3 0.00 3.00 »)
+function leaveTokens(s){
+  const t = s.replace(/(^|[^\d.,])(\d{1,2}) (\d{2})(?![\d.,])/g, '$1$2.$3');
+  return (t.match(/-?\d+(?:[.,]\d{1,2})?(?!\d)/g) || []).map(x=>{
+    let v = +x.replace(',', '.');
+    if(!/[.,]/.test(x) && x.replace('-', '').length >= 3 && Math.abs(v) > 70) v = v / 100;
+    return v >= -40 && v <= 70 ? round2(v) : null;
+  });
+}
 function parseLeave(lines){
-  const L = lines.map(norm), out = {};
+  // (« / » lu « 7 » par l'OCR sur les lignes du tableau : « 22.50 7 0.007 10.50 » → « 22.50 / 0.00 / 10.50 »)
+  const L = lines.map(norm).map(x=>/^\W*(ACQUIS|TOTAL PRIS|PRIS|SOLDE)\b/.test(x) ? x.replace(/(\d[.,]\d\d)7(?=\s|$)/g, '$1 /').replace(/\s7\s/g, ' / ') : x), out = {};
   // Modèle « tableau » : lignes Acquis / Pris / Solde, colonnes CP N-1 / CP N / RTT séparées par « / »
   const row = re => { const l = L.find(x=>re.test(x) && x.includes('/')); return l ? leaveNums(l.slice(l.search(re))) : []; };
   const t = {acq: row(/\bACQUIS\b/), pris: row(/\bPRIS\b/), solde: row(/\bSOLDE\b/)};
@@ -483,6 +494,8 @@ function parseLeave(lines){
       if(c.acq == null && c.pris != null && c.solde != null) c.acq = round2(c.pris + c.solde);
       if(c.pris == null && c.acq != null && c.solde != null) c.pris = round2(c.acq - c.solde);
       if(c.solde == null && c.acq != null && c.pris != null) c.solde = round2(c.acq - c.pris);
+      // solde supérieur à l'acquis alors que des jours ont été pris : solde mal lu (« 50.7 » pour « 2.50 »)
+      if(c.solde != null && c.acq != null && c.pris > 0 && c.solde > c.acq + 0.01) c.solde = round2(c.acq - c.pris);
       if(c.acq != null || c.pris != null || c.solde != null) out[k] = c;
     });
     return out;
@@ -490,8 +503,10 @@ function parseLeave(lines){
   // Modèle « une ligne par compteur » : « CP A-1 jrs 25.00 25.00 0.00 », « CP En cours … », « RTT … »
   const labels = {cpN1: /\bCP\s*[AN]\s*[-–]?\s*[1LI4]\b/, cpN: /\bCP\s*[EF]N\s*COURS\b|\bCP\s*N\b(?!\s*[-–]?\s*1)/, rtt: /\bRTT\b/};
   for(const [k, re] of Object.entries(labels)){
-    const cands = L.filter(x=>re.test(x) && !/\d{6}-\d{6}/.test(x))
-      .map(x=>leaveNums(x.slice(x.search(re)))).filter(a=>a.length >= 3)
+    // (on écarte les lignes de rémunération : absences datées, indemnités, prise en charge…)
+    const cands = L.filter(x=>re.test(x) && !/\d{6}-\d{6}|\(\s*\d{2}-\d{2}-\d{4}|INDEMNITE|ABSENCE|PRISE EN CHARGE|\bAGS\b/.test(x))
+      .map(x=>{ const m = x.match(re); return leaveTokens(x.slice(m.index + m[0].length)); })
+      .filter(a=>a.length >= 3 && a.slice(0, 3).every(v=>v != null))
       .map(a=>({acq:a[0], pris:a[1], solde:a[2]}));
     const c = cands.find(leaveOk) || cands[0];
     if(c) out[k] = c;
