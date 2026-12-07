@@ -1,5 +1,5 @@
 // Met l'application en cache pour qu'elle fonctionne sans internet.
-const CACHE = 'fiches-de-paie-v20';
+const CACHE = 'fiches-de-paie-v21';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'lib/pdf.min.js', 'lib/pdf.worker.min.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   // OCR (lecture des PDF scannés) : disponible hors ligne

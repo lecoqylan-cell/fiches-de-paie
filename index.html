@@ -879,6 +879,20 @@ function cleanLeave(all){
     return {...p, leave};
   });
 }
+// Plusieurs fiches pour un même mois (bulletin coupé en deux périodes, ex. du 1er au 6 puis du 7 au 30) :
+// une seule ligne par mois, avec pour chaque compteur celui de la fiche la plus avancée (acquis le plus élevé).
+// Sinon les jours pris seraient comptés deux fois.
+function mergeMonths(all){
+  const out = [], acqSum = x => Object.values(x.leave).reduce((a, c)=>a + (c.acq || 0), 0);
+  for(const p of all){
+    const q = out.at(-1);
+    if(!q || q.year !== p.year || q.month !== p.month){ out.push(p); continue; }
+    const leave = {...q.leave};
+    for(const [k, c] of Object.entries(p.leave)) if(!leave[k] || (c.acq || 0) >= (leave[k].acq || 0)) leave[k] = c;
+    out[out.length - 1] = {...(acqSum(p) >= acqSum(q) ? p : q), leave};
+  }
+  return out;
+}
 // Jours pris sur la fiche p (compteur k), d'après la fiche précédente prev ; null si inconnu
 function leaveTaken(k, mode, p, prev){
   const c = p.leave?.[k], pc = prev?.leave?.[k];
@@ -905,7 +919,7 @@ function renderLeave(){
   for(const p of db.payslips.filter(p=>hasLeave(p) && byWho(p))) (groups[p.declarant + '|' + (p.employer||'—')] ||= []).push(p);
   const cards = Object.values(groups).map(all=>{
     all.sort((a,b)=>a.year-b.year || a.month-b.month);
-    all = cleanLeave(all);
+    all = mergeMonths(cleanLeave(all));
     const mode = Object.fromEntries(LEAVE_KEYS.map(([k])=>[k, leaveMode(all, k)]));
     const rows = all.map((p, i)=>{
       const prev = all[i-1], consecutive = prev && monthGap(prev, p) <= 1;
