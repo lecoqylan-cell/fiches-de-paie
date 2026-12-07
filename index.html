@@ -513,8 +513,19 @@ function parseLeave(lines){
       .map(x=>{ const m = x.match(re); return leaveTokens(x.slice(m.index + m[0].length)); })
       .filter(a=>a.length >= 3 && a.slice(0, 3).every(v=>v != null))
       .map(a=>({acq:a[0], pris:a[1], solde:a[2]}));
-    const c = cands.find(leaveOk) || cands[0];
+    // Un PDF peut contenir plusieurs bulletins (mois coupé en deux périodes) : un compteur « 0 / 0 / 0 »
+    // n'est alors qu'un bulletin sans compteurs, on garde celui qui porte des valeurs (le dernier bulletin du mois)
+    const filled = cands.filter(c=>c.acq || c.pris || c.solde), pool = filled.length ? filled : cands;
+    const c = pool.find(leaveOk) || pool.at(-1);
     if(c) out[k] = c;
+  }
+  // RTT pris : l'absence est détaillée dans le corps de la fiche (« RTT (26-10-2026 - 26-10-2026) 7,40 »).
+  // Si la somme diffère légèrement du compteur, c'est le compteur qui a été mal lu (« 14,60 » pour « 14,80 »).
+  if(out.rtt){
+    const days = {};
+    for(const x of L){ const m = x.match(/^\W*RTT\s*\(\s*(\d{2}-\d{2}-\d{4}[^)]*)\)\s*(\d+[.,]\d{1,2})/); if(m) days[m[1].replace(/\s/g,'')] = +m[2].replace(',', '.'); }
+    const tot = round2(Object.values(days).reduce((a,v)=>a + v, 0));
+    if(tot > 0 && out.rtt.pris != null && Math.abs(tot - out.rtt.pris) > 0.001 && Math.abs(tot - out.rtt.pris) <= 1) out.rtt.pris = tot;
   }
   return out;
 }
@@ -847,10 +858,26 @@ const hasLeave = p => p.leave && Object.keys(p.leave).length > 0;
 //  - « mensuel » : mouvements du mois, solde = solde du mois précédent + acquis − pris.
 // On reconnaît la façon de faire sur l'ensemble des fiches, puis on en déduit les jours pris chaque mois.
 const chainOk = (c, prev) => !!c && !!prev && [c.acq, c.pris, c.solde, prev.solde].every(v=>typeof v === 'number') && Math.abs(prev.solde + c.acq - c.pris - c.solde) < 0.05;
+// Fiche précédente portant le compteur k (une fiche sans RTT, en congé maternité par exemple, est sautée)
+const prevWith = (all, i, k) => { for(let j = i - 1; j >= 0; j--) if(all[j].leave?.[k]) return all[j]; return null; };
+const monthGap = (a, b) => (b.year*12 + b.month) - (a.year*12 + a.month);
 function leaveMode(all, k){
   let cum = 0, men = 0;
-  all.forEach((p, i)=>{ const c = p.leave?.[k]; if(leaveOk(c)) cum++; if(chainOk(c, all[i-1]?.leave?.[k])) men++; });
+  all.forEach((p, i)=>{ const c = p.leave?.[k]; if(leaveOk(c)) cum++; if(chainOk(c, prevWith(all, i, k)?.leave?.[k])) men++; });
   return men > cum ? 'mensuel' : 'cumul';
+}
+// Compteurs « 0 / 0 / 0 » alors que le solde précédent n'était pas nul : bulletin sans compteurs
+// (mois coupé en deux bulletins, par exemple). On les ignore pour ne pas fausser le suivi.
+function cleanLeave(all){
+  const last = {};
+  return all.map(p=>{
+    const leave = {};
+    for(const [k, c] of Object.entries(p.leave || {})){
+      if(!c.acq && !c.pris && !c.solde && last[k]) continue;
+      leave[k] = c; last[k] = c.solde || 0;
+    }
+    return {...p, leave};
+  });
 }
 // Jours pris sur la fiche p (compteur k), d'après la fiche précédente prev ; null si inconnu
 function leaveTaken(k, mode, p, prev){
@@ -878,13 +905,17 @@ function renderLeave(){
   for(const p of db.payslips.filter(p=>hasLeave(p) && byWho(p))) (groups[p.declarant + '|' + (p.employer||'—')] ||= []).push(p);
   const cards = Object.values(groups).map(all=>{
     all.sort((a,b)=>a.year-b.year || a.month-b.month);
+    all = cleanLeave(all);
     const mode = Object.fromEntries(LEAVE_KEYS.map(([k])=>[k, leaveMode(all, k)]));
     const rows = all.map((p, i)=>{
-      const prev = all[i-1], consecutive = prev && (p.year*12 + p.month) - (prev.year*12 + prev.month) === 1;
-      const t = k => leaveTaken(k, mode[k], p, prev);
+      const prev = all[i-1], consecutive = prev && monthGap(prev, p) <= 1;
+      const t = k => leaveTaken(k, mode[k], p, mode[k] === 'mensuel' ? prevWith(all, i, k) : prev);
       // compteur incohérent : erreur de lecture probable
+      // (en mode mensuel, on ne contrôle l'enchaînement qu'avec le mois juste avant : sinon une fiche manque)
       const bad = LEAVE_KEYS.some(([k])=>{ const c = p.leave[k]; if(!c) return false;
-        return mode[k] === 'mensuel' ? (prev?.leave?.[k] ? !chainOk(c, prev.leave[k]) : false) : !leaveOk(c); });
+        if(mode[k] !== 'mensuel') return !leaveOk(c);
+        const pk = prevWith(all, i, k);
+        return !!pk && monthGap(pk, p) <= 1 && !chainOk(c, pk.leave[k]); });
       return { p, cp: addOrNull(t('cpN1'), t('cpN')), rtt: t('rtt'), gap: prev && !consecutive && mode.cpN !== 'mensuel', bad };
     }).filter(x=>x.p.year == year);
     if(!rows.length) return '';
