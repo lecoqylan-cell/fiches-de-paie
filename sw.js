@@ -1,5 +1,5 @@
 // Met l'application en cache pour qu'elle fonctionne sans internet.
-const CACHE = 'fiches-de-paie-v4';
+const CACHE = 'fiches-de-paie-v5';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'lib/pdf.min.js', 'lib/pdf.worker.min.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });

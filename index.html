@@ -54,6 +54,8 @@
   .drop{border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--mut)}
   .drop.over{border-color:var(--acc);background:#eef3ff}
   .tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .syncw{display:flex;flex-direction:column;align-items:center;gap:2px}
+  #syncLast{font-size:11px;color:var(--mut);white-space:nowrap}
   header{padding-top:max(14px,env(safe-area-inset-top));padding-left:max(24px,env(safe-area-inset-left));padding-right:max(24px,env(safe-area-inset-right))}
   main{padding-bottom:max(24px,env(safe-area-inset-bottom))}
   input,select,textarea{font-size:16px} /* évite le zoom auto sur iPhone */
@@ -79,7 +81,10 @@
   <h1>💼 Mes fiches de paie &amp; impôts</h1>
   <nav id="nav"></nav>
   <span class="sp"></span>
-  <button class="btn sec sm" onclick="syncClick()" title="Synchroniser PC ↔ iPhone">🔄 Synchro</button>
+  <div class="syncw">
+    <button class="btn sec sm" onclick="syncClick()" title="Synchroniser PC ↔ iPhone">🔄 Synchro</button>
+    <span id="syncLast"></span>
+  </div>
   <label style="margin:0">Année des revenus
     <select id="yearSel" style="width:auto;margin-left:6px"></select></label>
 </header>
@@ -250,6 +255,7 @@ function render(){
   const ys = new Set(db.payslips.map(p=>p.year)); ys.add(year); ys.add(new Date().getFullYear());
   $('#yearSel').innerHTML = [...ys].sort((a,b)=>b-a).map(y=>`<option ${y==year?'selected':''}>${y}</option>`).join('');
   ({dash:renderDash, slips:renderSlips, tax:renderTax, settings:renderSettings})[tab]();
+  renderSyncLast();
 }
 $('#yearSel').onchange = e => { year = +e.target.value; render(); };
 const slipsOf = y => db.payslips.filter(p=>p.year==y).sort((a,b)=>a.month-b.month || a.employer.localeCompare(b.employer));
@@ -684,7 +690,14 @@ function syncStatusText(){
   const last = +localStorage.getItem(SYNC_LAST);
   return `${esc(syncMsg)} Dernière synchronisation : <b>${last ? new Date(last).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}) : 'jamais'}</b>`;
 }
-function renderSyncStatus(){ const e = $('#syncStatus'); if(e) e.innerHTML = syncStatusText(); }
+function renderSyncStatus(){ const e = $('#syncStatus'); if(e) e.innerHTML = syncStatusText(); renderSyncLast(); }
+// Date de la dernière synchronisation, affichée sous le bouton « Synchro » de l'en-tête
+function renderSyncLast(){
+  const last = +localStorage.getItem(SYNC_LAST);
+  $('#syncLast').textContent = last
+    ? 'Dernière : ' + new Date(last).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
+    : 'Jamais synchronisé';
+}
 function afterSync(r){ syncMsg = syncSummary(r); if(r.added||r.updated||r.removed||r.settings) render(); else renderSyncStatus(); }
 function readSyncText(txt){
   const d = JSON.parse(txt);
