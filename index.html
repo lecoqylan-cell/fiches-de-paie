@@ -98,6 +98,20 @@ const DEFAULT_PARAMS = {
             decoteSeul:889, decoteCouple:1470, decoteTaux:0.4525, hsMax:7500 }
 };
 
+// Barème kilométrique (revenus 2024, identique à celui de 2023) — à vérifier chaque année sur impots.gouv.fr.
+// Pour chaque puissance : [coef. si d ≤ borne 1, coef. entre les bornes, + montant fixe, coef. si d > borne 2]
+const KM_DEFAULT = {
+  voiture:{ bornes:[5000,20000], rows:{ '3':[0.529,0.316,1065,0.370], '4':[0.606,0.340,1330,0.407],
+            '5':[0.636,0.357,1395,0.427], '6':[0.665,0.374,1457,0.447], '7':[0.697,0.394,1515,0.470] } },
+  moto:   { bornes:[3000,6000], rows:{ '1-2':[0.395,0.099,891,0.248], '3-5':[0.468,0.082,1158,0.275], '5+':[0.606,0.079,1583,0.343] } },
+  cyclo:  { bornes:[3000,6000], rows:{ '-':[0.315,0.079,711,0.198] } },
+  elecMaj: 0.20
+};
+DEFAULT_PARAMS["2024"].km = KM_DEFAULT;
+const KM_TYPES = {voiture:'Voiture', moto:'Moto (plus de 50 cm³)', cyclo:'Cyclomoteur / scooter 50 cm³'};
+const KM_CV = { voiture:{'3':'3 CV et moins','4':'4 CV','5':'5 CV','6':'6 CV','7':'7 CV et plus'},
+                moto:{'1-2':'1 ou 2 CV','3-5':'3, 4 ou 5 CV','5+':'Plus de 5 CV'}, cyclo:{'-':'—'} };
+
 let db = load();
 let tab = 'dash';
 let year = pickDefaultYear();
@@ -382,7 +396,7 @@ function renderTax(){
     <div class="grid">
       <div><label>Situation</label><select onchange="setCfg('couple',this.value==='1')"><option value="0" ${!c.couple?'selected':''}>Célibataire / divorcé·e / veuf·ve</option><option value="1" ${c.couple?'selected':''}>Marié·e / pacsé·e (imposition commune)</option></select></div>
       <div><label>Nombre de parts</label><input type="number" step="0.5" min="1" value="${c.parts}" onchange="setCfg('parts',num(this.value))"><div class="muted">Ex. couple + 2 enfants = 3</div></div>
-      ${t.per.map(x=>`<div><label>Frais réels ${esc(db.names[x.d])} (€)</label><input inputmode="decimal" value="${c.fraisReels[x.d]||''}" placeholder="0" onchange="setFR('${x.d}',num(this.value))"><div class="muted">Laisser vide pour l'abattement de 10 %</div></div>`).join('')}
+      ${t.per.map(x=>`<div><label>Frais réels ${esc(db.names[x.d])} (€)</label><div class="row" style="flex-wrap:nowrap"><input inputmode="decimal" value="${c.fraisReels[x.d]||''}" placeholder="0" onchange="setFR('${x.d}',num(this.value))"><button class="btn sec" style="white-space:nowrap" onclick="openKm('${x.d}')">🚗 Calculer</button></div><div class="muted">${c.km?.[x.d] ? 'Calculé avec le barème kilométrique · ' : ''}Laisser vide pour l'abattement de 10 %</div></div>`).join('')}
       <div><label>Autres revenus imposables nets (€)</label><input inputmode="decimal" value="${c.autres||''}" placeholder="0" onchange="setCfg('autres',num(this.value))"></div>
     </div>
   </div>
@@ -417,6 +431,90 @@ function renderTax(){
 function setCfg(k,v){ yearCfg(year)[k]=v; if(k==='couple'){ const c=yearCfg(year); c.parts=Math.max(c.parts, v?2:1); if(!v && c.parts===2) c.parts=1; } save(); render(); }
 function setFR(d,v){ yearCfg(year).fraisReels[d]=v; save(); render(); }
 
+/* ===================== Calculateur de frais kilométriques ===================== */
+function kmBareme(y){ return paramsFor(y).p.km || KM_DEFAULT; }   // anciens barèmes enregistrés sans « km »
+// Montant du barème pour une distance annuelle d
+function kmMontant(d, row, bornes){
+  const [a, b, fixe, c] = row;
+  return d <= bornes[0] ? d*a : d <= bornes[1] ? d*b + fixe : d*c;
+}
+function kmCalc(k, y){
+  const B = kmBareme(y), T = B[k.type] || B.voiture;
+  const row = T.rows[k.cv] || Object.values(T.rows)[0];
+  const dist = num(k.dist), distRetenue = k.justif ? dist : Math.min(dist, 40);   // 40 km max par trajet, sauf justification
+  const kmDT = distRetenue * 2 * (num(k.ar)||1) * num(k.jours);
+  const kmTot = kmDT + num(k.autresKm);
+  const bareme = kmMontant(kmTot, row, T.bornes);
+  const maj = k.elec ? bareme * (B.elecMaj ?? 0.2) : 0;
+  const total = bareme + maj + num(k.peages) + num(k.autres);
+  return { dist, distRetenue, kmDT, kmTot, bareme, maj, total, plafonne: distRetenue < dist };
+}
+let kmDraft = null, kmDecl = null;
+function openKm(d){
+  const c = yearCfg(year);
+  kmDecl = d;
+  kmDraft = JSON.parse(JSON.stringify(c.km?.[d] || { type:'voiture', cv:'5', elec:false, dist:'', jours:'', ar:1, justif:false, autresKm:'', peages:'', autres:'' }));
+  renderKm();
+}
+function renderKm(){
+  const k = kmDraft, cvs = KM_CV[k.type];
+  if(!cvs[k.cv]) k.cv = Object.keys(cvs)[0];
+  const inp = (id,l,hint='',ph='0') => `<div><label>${l}</label><input id="k_${id}" inputmode="decimal" value="${esc(k[id])}" placeholder="${ph}" oninput="kmRead()">${hint?`<div class="muted">${hint}</div>`:''}</div>`;
+  $('#modalRoot').innerHTML = `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
+    <h2>🚗 Frais kilométriques — ${esc(db.names[kmDecl])} — revenus ${year}</h2>
+    <div class="grid">
+      <div><label>Véhicule</label><select id="k_type" onchange="kmRead();renderKm()">${Object.entries(KM_TYPES).map(([v,l])=>`<option value="${v}" ${k.type===v?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div><label>Puissance fiscale (carte grise, case P.6)</label><select id="k_cv" onchange="kmRead()" ${k.type==='cyclo'?'disabled':''}>${Object.entries(cvs).map(([v,l])=>`<option value="${v}" ${k.cv===v?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div><label style="display:flex;gap:8px;align-items:center;margin-top:24px"><input type="checkbox" id="k_elec" style="width:auto" ${k.elec?'checked':''} onchange="kmRead()"> Véhicule 100 % électrique (+20 %)</label></div>
+    </div>
+    <h2 style="margin-top:18px">Trajets domicile ↔ travail</h2>
+    <div class="grid">
+      ${inp('dist','Distance domicile → travail (km, aller simple)')}
+      ${inp('jours','Jours travaillés sur place dans l\'année','Souvent 210 à 220 pour un temps plein (hors congés, fériés, télétravail)')}
+      <div><label>Allers-retours par jour</label><select id="k_ar" onchange="kmRead()"><option value="1" ${k.ar!=2?'selected':''}>1 aller-retour</option><option value="2" ${k.ar==2?'selected':''}>2 (retour le midi)</option></select></div>
+      <div><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" id="k_justif" style="width:auto;margin-top:3px" ${k.justif?'checked':''} onchange="kmRead()"> Plus de 40 km justifiés (contraintes familiales, emploi du conjoint, précarité…)</label>
+        <div class="muted">Sinon, la distance est limitée à 40 km par trajet.</div></div>
+    </div>
+    <h2 style="margin-top:18px">Autres frais</h2>
+    <div class="grid">
+      ${inp('autresKm','Autres km professionnels (non remboursés)','Déplacements pro avec ce véhicule')}
+      ${inp('peages','Péages et parking (€)','S\'ajoutent au barème')}
+      ${inp('autres','Autres frais réels (€)','Repas, formation, double résidence…')}
+    </div>
+    <div id="kmRes"></div>
+    <div class="row" style="margin-top:16px"><span class="sp"></span>
+      <button class="btn sec" onclick="closeModal()">Annuler</button>
+      <button class="btn" onclick="kmApply()">Reporter en frais réels</button></div>
+  </div></div>`;
+  kmShow();
+}
+// Lit les champs du formulaire dans le brouillon puis met à jour le résultat
+function kmRead(){
+  const k = kmDraft, v = id => $('#k_'+id);
+  k.type = v('type').value; if(v('cv')) k.cv = v('cv').value;
+  k.elec = v('elec').checked; k.justif = v('justif').checked; k.ar = +v('ar').value;
+  for(const id of ['dist','jours','autresKm','peages','autres']) k[id] = v(id).value;
+  kmShow();
+}
+function kmShow(){
+  const r = kmCalc(kmDraft, year), k = kmDraft;
+  const km = n => Math.round(n).toLocaleString('fr-FR') + ' km';
+  $('#kmRes').innerHTML = `<div class="box info" style="margin-top:16px">
+    ${r.kmDT ? `Domicile-travail : ${r.distRetenue.toLocaleString('fr-FR')} km × 2 × ${num(k.ar)||1} × ${num(k.jours)} jours = <b>${km(r.kmDT)}</b>${r.plafonne?` <span class="tag w">limité à 40 km par trajet</span>`:''}<br>`:''}
+    Distance annuelle retenue : <b>${km(r.kmTot)}</b> → barème : <b>${eur(r.bareme)}</b>
+    ${r.maj?`<br>Majoration véhicule électrique : + ${eur(r.maj)}`:''}
+    ${num(k.peages)?`<br>Péages et parking : + ${eur(num(k.peages))}`:''}
+    ${num(k.autres)?`<br>Autres frais : + ${eur(num(k.autres))}`:''}
+    <div class="big" style="margin-top:8px">Total frais réels : ${eur0(Math.round(r.total))}</div></div>
+    <p class="muted">Le barème couvre carburant, entretien, assurance et dépréciation : ces frais ne peuvent pas s'ajouter. Conservez les justificatifs (carte grise, attestation employeur, calcul des distances).</p>`;
+}
+function kmApply(){
+  const c = yearCfg(year), r = kmCalc(kmDraft, year);
+  c.km ??= {}; c.km[kmDecl] = kmDraft;
+  c.fraisReels[kmDecl] = Math.round(r.total);
+  save(); closeModal(); render();
+}
+
 /* ===================== Paramètres ===================== */
 function renderSettings(){
   const {p, exact, from} = paramsFor(year);
@@ -435,6 +533,14 @@ function renderSettings(){
       ${[['abatMin','Abattement 10 % — minimum'],['abatMax','Abattement 10 % — maximum'],['plafondQF','Plafond par demi-part'],['decoteSeul','Décote — seuil personne seule'],['decoteCouple','Décote — seuil couple'],['decoteTaux','Décote — taux (ex. 0.4525)'],['hsMax','Heures sup. exonérées — plafond']]
         .map(([k,l])=>`<div><label>${l}</label><input id="pa_${k}" value="${p[k]}"></div>`).join('')}
     </div>
+    <h2 style="margin-top:22px">Barème kilométrique — revenus ${year}</h2>
+    <p class="muted">d = distance annuelle. Formule : d × coefficient (+ montant fixe pour la tranche du milieu).</p>
+    ${Object.entries(KM_TYPES).map(([type,l])=>{ const T = (p.km||KM_DEFAULT)[type]; return `
+      <div class="tw" style="margin-top:10px"><table>
+        <tr><th>${l}</th><th class="n">d ≤ ${T.bornes[0].toLocaleString('fr-FR')} km</th><th class="n">${T.bornes[0].toLocaleString('fr-FR')}–${T.bornes[1].toLocaleString('fr-FR')} km : d ×</th><th class="n">+ fixe (€)</th><th class="n">d > ${T.bornes[1].toLocaleString('fr-FR')} km</th></tr>
+        ${Object.entries(T.rows).map(([cv,row],ri)=>`<tr><td>${KM_CV[type][cv]||cv}</td>${row.map((x,i)=>`<td><input id="km_${type}_${ri}_${i}" inputmode="decimal" value="${x}"></td>`).join('')}</tr>`).join('')}
+      </table></div>`; }).join('')}
+    <div class="grid" style="margin-top:12px"><div><label>Majoration véhicule électrique (ex. 0.20)</label><input id="km_elec" inputmode="decimal" value="${(p.km||KM_DEFAULT).elecMaj}"></div></div>
     <div class="row" style="margin-top:14px"><span class="sp"></span><button class="btn" onclick="saveParams()">Enregistrer le barème ${year}</button></div>
   </div>
   <div class="card"><h2>Sauvegarde</h2>
@@ -453,6 +559,13 @@ function renderSettings(){
 function saveParams(){
   const old = paramsFor(year).p, np = {tranches: old.tranches.map((_,i)=>[num($('#tr_l'+i).value), num($('#tr_r'+i).value)/100])};
   for(const k of ['abatMin','abatMax','plafondQF','decoteSeul','decoteCouple','decoteTaux','hsMax']) np[k]=num($('#pa_'+k).value);
+  // Barème kilométrique : relit chaque coefficient saisi
+  const oldKm = old.km || KM_DEFAULT;
+  np.km = { elecMaj: num($('#km_elec').value) };
+  for(const type of Object.keys(KM_TYPES)){
+    const T = oldKm[type];
+    np.km[type] = { bornes:[...T.bornes], rows:Object.fromEntries(Object.entries(T.rows).map(([cv,row],ri)=>[cv, row.map((_,i)=>num($(`#km_${type}_${ri}_${i}`).value))])) };
+  }
   db.params[year]=np; save(); render(); alert(`Barème des revenus ${year} enregistré.`);
 }
 async function download(name, content, type){
