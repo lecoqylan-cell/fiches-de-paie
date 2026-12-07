@@ -434,8 +434,35 @@ function parsePayslip(lines, {ocr=false, employers=[], siretMap={}}={}){
     }
   }
   r.leave = parseLeave(lines);
+  r.primes = parsePrimes(lines, r.brut);
   return r;
 }
+/* ---------- Primes et éléments exceptionnels repérés sur la fiche ---------- */
+const PRIME_RE = /\bPRIMES?\b|GRATIFICATION|\b13 ?(E|EME)\b.{0,4}MOIS|TREIZIEME MOIS|\bBONUS\b|INTERESSEMENT|PARTICIPATION AUX RESULTATS|\bPPV\b|PARTAGE (DE LA )?VALEUR|INDEMNITE|HEURES? SUP|\bHRS? SUP|HEURES? COMPL|COMMISSION|ASTREINTE/;
+// lignes à ignorer : cotisations, cumuls, exonérations, chômage partiel, frais remboursés
+const PRIME_EXCL = /CUMUL|PLAFOND|ABATTEMENT|COTIS|EXO|DEDUCTIBLE|\bCSG\b|CRDS|IMPOSABLE|MUTUELLE|PREVOYANCE|TRANSPORT|NAVIGO|TITRES? RESTAURANT|TICKET|REPAS|KILOMETRIQUE|ACTIVITE PARTIELLE|FORMATION|INFORMATIONS?\b|CONVENTION|DUREE/;
+function parsePrimes(lines, brut){
+  const out = [], seen = new Set();
+  for(const l of lines){
+    const n = norm(l), m = n.match(PRIME_RE);
+    if(!m || PRIME_EXCL.test(n)) continue;
+    const start = Math.max(0, n.lastIndexOf('|', m.index) + 1);
+    const a = amountsPos(n.slice(m.index), false).filter(x=>x.v >= 1 && (!brut || x.v < brut));
+    if(!a.length) continue;
+    // ligne « base  taux %  montant » : le montant = base × taux ; sinon le plus grand nombre (base × quantité)
+    const rate = n.slice(m.index).match(/(\d+(?:[.,]\d+)?)\s*%/), r = rate && +rate[1].replace(',', '.');
+    const viaRate = r && a.find(x=>a.some(b=>b !== x && Math.abs(b.v * r / 100 - x.v) < 1));
+    const v = viaRate ? viaRate.v : Math.max(...a.map(x=>x.v));
+    // libellé : texte de la ligne avant le premier nombre, nettoyé
+    const lab = l.slice(start).replace(/\s*-?\d[\d\s]*[.,]\d.*$/, '').replace(/[|_“”"‘’]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50) || 'Prime';
+    const key = norm(lab).replace(/[^A-Z0-9]/g, '') + '|' + v;
+    if(seen.has(key)) continue;   // certains scans contiennent deux exemplaires de la fiche
+    seen.add(key); out.push({label: lab, v});
+  }
+  return out;
+}
+const primesTotal = p => (p.primes || []).reduce((t, x)=>t + (Number(x.v) || 0), 0);
+
 /* ---------- Congés payés et RTT : compteurs acquis / pris / solde imprimés sur la fiche ---------- */
 const LEAVE_KEYS = [['cpN1','CP N-1','Congés de l\'année précédente'],['cpN','CP N','Congés de l\'année en cours'],['rtt','RTT','']];
 const LEAVE_FIELDS = [['acq','Acquis'],['pris','Pris'],['solde','Solde']];
@@ -518,7 +545,7 @@ async function importFiles(files){
     const near = neighborEmployer({declarant, year:r.year||year, month:r.month||1});
     const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||near||lastEmp, siret:r.siret||'', declarant, declAuto: !!decl,
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
-      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', leave: r.leave || {}, notes: notes.join(' '), fileName:f.name,
+      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', leave: r.leave || {}, primes: r.primes || [], notes: notes.join(' '), fileName:f.name,
       toCheck:true, pdfId:uid(), updatedAt:now() };
     await pdfPut(p.pdfId, f);
     db.payslips.push(p); added.push(p);
@@ -563,6 +590,7 @@ async function rereadAll(){
       if(r.siret) p.siret = r.siret;
       if(r.employer) p.employer = r.employer; else if(!p.employer) p.employer = neighborEmployer(p);
       if(r.leave && Object.keys(r.leave).length) p.leave = {...(p.leave||{}), ...r.leave};
+      if(r.primes?.length || !p.primes) p.primes = r.primes || [];
       const decl = detectDeclarant(ex.lines);
       if(decl){ p.declarant = decl; p.declAuto = true; }
       // Notes : on remplace les mentions automatiques, on garde ce que vous avez écrit
@@ -725,6 +753,7 @@ function renderDash(){
     <div class="kpi"><div class="l">Net imposable</div><div class="v">${eur0(sum(s,p=>p.netImposable))}</div></div>
     <div class="kpi"><div class="l">Impôt prélevé (PAS)</div><div class="v">${eur0(sum(s,p=>p.pas))}</div></div>
     <div class="kpi"><div class="l">Net versé</div><div class="v">${eur0(sum(s,p=>p.netPaye))}</div></div>
+    <div class="kpi"><div class="l">Primes repérées</div><div class="v">${eur0(sum(s,primesTotal))}</div></div>
     <div class="kpi"><div class="l">Fiches ${year}</div><div class="v">${s.length} <span class="muted">/ ${months.size} mois</span></div></div>
   </div>
   ${s.length && missing.length ? `<div class="box">Mois sans fiche en ${year} : <b>${missing.join(', ')}</b></div>`:''}
@@ -742,6 +771,22 @@ function renderDash(){
   bindDrop();
 }
 
+// Mois inhabituel : brut (à défaut net imposable) supérieur d'au moins 8 % à la médiane des autres mois
+// de la même personne chez le même employeur sur l'année → prime possible, même si aucune ligne n'a été lue
+function unusualMonth(p, s){
+  const val = x => num(x.brut) || num(x.netImposable);
+  const v = val(p); if(!v) return 0;
+  const others = s.filter(x=>x !== p && x.declarant === p.declarant && x.employer === p.employer).map(val).filter(Boolean).sort((a,b)=>a-b);
+  if(others.length < 3) return 0;
+  const med = others[Math.floor(others.length/2)];
+  return v > med * 1.08 ? round2(v - med) : 0;
+}
+function primeCell(p, s){
+  const t = primesTotal(p), u = unusualMonth(p, s);
+  const detail = (p.primes||[]).map(x=>`${x.label} : ${eur(x.v)}`).join('\n');
+  return `${t ? `<span title="${esc(detail)}">${eur(t)}</span>` : ''}`
+    + (u ? ` <span class="tag w" title="Brut supérieur de ${eur(u)} à l'habitude : prime ou élément exceptionnel possible">⚑ hausse</span>` : '');
+}
 function renderSlips(){
   const s = slipsOf(year);
   $('#app').innerHTML = `
@@ -755,15 +800,15 @@ function renderSlips(){
     <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…), « 📷 Photographier » pour une fiche papier, ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
   </div>
   <div class="card">${s.length? `<div class="tw"><table>
-    <tr><th>Mois</th><th>Employeur</th><th>Décl.</th><th class="n">Brut</th><th class="n">Net imposable</th><th class="n">PAS</th><th class="n">Net versé</th><th></th></tr>
+    <tr><th>Mois</th><th>Employeur</th><th>Décl.</th><th class="n">Brut</th><th class="n">Net imposable</th><th class="n">PAS</th><th class="n">Net versé</th><th class="n">Primes</th><th></th></tr>
     ${s.map(p=>`<tr class="${p.toCheck?'check':''}">
       <td>${MONTHS[p.month-1]} ${p.toCheck?'<span class="tag w">à vérifier</span>':''}</td>
       <td>${esc(p.employer)}</td><td>${esc(db.names[p.declarant]||p.declarant)}</td>
-      <td class="n">${eur(p.brut)}</td><td class="n">${eur(p.netImposable)}</td><td class="n">${eur(p.pas)}</td><td class="n">${eur(p.netPaye)}</td>
+      <td class="n">${eur(p.brut)}</td><td class="n">${eur(p.netImposable)}</td><td class="n">${eur(p.pas)}</td><td class="n">${eur(p.netPaye)}</td><td class="n" style="white-space:nowrap">${primeCell(p, s)}</td>
       <td class="n" style="white-space:nowrap">${p.pdfId?`<button class="btn sec sm" onclick="openPdf('${p.pdfId}')" title="${esc(p.fileName)}">PDF</button>`:''}
         <button class="btn sec sm" onclick="editPayslip('${p.id}')">Modifier</button>
         <button class="btn sec sm" onclick="delPayslip('${p.id}')">✕</button></td></tr>`).join('')}
-    <tr><th>Total</th><th></th><th></th><th class="n">${eur(sum(s,p=>p.brut))}</th><th class="n">${eur(sum(s,p=>p.netImposable))}</th><th class="n">${eur(sum(s,p=>p.pas))}</th><th class="n">${eur(sum(s,p=>p.netPaye))}</th><th></th></tr>
+    <tr><th>Total</th><th></th><th></th><th class="n">${eur(sum(s,p=>p.brut))}</th><th class="n">${eur(sum(s,p=>p.netImposable))}</th><th class="n">${eur(sum(s,p=>p.pas))}</th><th class="n">${eur(sum(s,p=>p.netPaye))}</th><th class="n">${eur(sum(s,primesTotal))}</th><th></th></tr>
   </table></div>
   <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn bad sm" onclick="deleteYear()">🗑 Supprimer les ${s.length} fiche(s) de ${year}</button></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
   bindDrop();
@@ -896,6 +941,13 @@ async function delPayslip(id){
   db.payslips = db.payslips.filter(x=>x.id!==id); save(); render();
 }
 
+// Lignes de saisie des primes (celles connues + 2 lignes vides)
+function primeRows(list){
+  const rows = [...(list||[]), {label:'', v:''}, {label:'', v:''}];
+  return rows.map((x, i)=>`<div class="row" style="flex-wrap:nowrap;margin-bottom:6px">
+    <input class="pr_l" value="${esc(x.label)}" placeholder="Libellé (ex. Prime exceptionnelle)" style="flex:2">
+    <input class="pr_v" inputmode="decimal" value="${esc(String(x.v ?? '').replace('.', ','))}" placeholder="Montant" style="flex:1"></div>`).join('');
+}
 function editPayslip(id){
   const p = id ? db.payslips.find(x=>x.id===id) : {year, month:new Date().getMonth()+1, employer:db.payslips.at(-1)?.employer||'', declarant:'1'};
   const emps = [...new Set(db.payslips.map(x=>x.employer).filter(Boolean))];
@@ -922,6 +974,8 @@ function editPayslip(id){
       ${f('heuresSup','Heures sup. exonérées','Si indiquées sur la fiche')}
       ${f('cumulNetImposable','Cumul net imposable','Utile sur la fiche de décembre')}
     </div>
+    <h2 style="margin-top:18px">Primes <span class="muted">(repérées sur la fiche ; complétez ou corrigez si besoin)</span></h2>
+    <div id="f_primes">${primeRows(p.primes)}</div>
     <h2 style="margin-top:18px">Congés payés et RTT <span class="muted">(CP en jours ; RTT en jours ou en heures, comme sur la fiche)</span></h2>
     <div class="tw"><table><tr><th></th>${LEAVE_FIELDS.map(([,l])=>`<th class="n">${l}</th>`).join('')}</tr>
       ${LEAVE_KEYS.map(([k,l,h])=>`<tr><td>${l}${h?`<div class="muted">${h}</div>`:''}</td>${LEAVE_FIELDS.map(([f])=>`<td><input id="l_${k}_${f}" inputmode="decimal" value="${esc(String(p.leave?.[k]?.[f] ?? '').replace('.', ','))}" placeholder="—"></td>`).join('')}</tr>`).join('')}
@@ -945,6 +999,7 @@ async function rereadPdf(pdfId){
   const r = parsePayslip(ex.lines, {ocr: ex.ocr, ...employerHints()}); let n = 0;
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable'])
     if(r[k] != null){ $('#f_'+k).value = String(r[k]).replace('.', ','); n++; }
+  if(r.primes?.length) $('#f_primes').innerHTML = primeRows(r.primes);
   for(const [k, c] of Object.entries(r.leave || {})) for(const [f] of LEAVE_FIELDS) if(c[f] != null) $(`#l_${k}_${f}`).value = String(c[f]).replace('.', ',');
   if(r.month) $('#f_month').value = r.month;
   if(r.year) $('#f_year').value = r.year;
@@ -959,6 +1014,8 @@ function savePayslip(id){
   const g = k => $('#f_'+k).value;
   const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false, updatedAt:now() };
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','heuresSup','cumulNetImposable']) data[k] = g(k)==='' ? '' : num(g(k));
+  data.primes = [...document.querySelectorAll('#f_primes .row')].map(r=>({label: r.querySelector('.pr_l').value.trim(), v: r.querySelector('.pr_v').value.trim()}))
+    .filter(x=>x.v !== '').map(x=>({label: x.label || 'Prime', v: num(x.v)}));
   data.leave = {};
   for(const [k] of LEAVE_KEYS){
     const c = {}; for(const [f] of LEAVE_FIELDS){ const v = $(`#l_${k}_${f}`).value.trim(); if(v !== '') c[f] = num(v); }
