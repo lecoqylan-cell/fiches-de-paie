@@ -629,7 +629,8 @@ async function wipe(){
   if(!confirm('Effacer définitivement toutes les fiches, PDF et réglages de ce navigateur ?')) return;
   await pdfClear(); localStorage.removeItem(LS_KEY); db = blank(); year = new Date().getFullYear();
   // Coupe aussi la synchronisation, sinon les données reviendraient depuis le fichier partagé
-  syncHandle = null; await kvDel('syncHandle'); localStorage.removeItem(SYNC_LAST); syncMsg = '';
+  syncHandle = null; syncDir = null; await kvDel('syncHandle'); await kvDel('syncDir');
+  localStorage.removeItem(SYNC_LAST); localStorage.removeItem(PDF_MAP); syncMsg = '';
   render();
 }
 
@@ -640,7 +641,8 @@ async function wipe(){
 const SYNC_NAME = 'fiches-de-paie-synchro.json';
 const SYNC_LAST = 'fdp-sync-last';
 const hasFS = 'showOpenFilePicker' in window;   // PC (Edge / Chrome) : accès direct au fichier
-let syncHandle = null, syncBusy = false, syncTimer = null, syncMsg = '', iosMerged = false;
+const PDF_MAP = 'fdp-pdf-files';   // PDF déjà copiés dans le dossier de synchro : { pdfId: nom du fichier }
+let syncHandle = null, syncDir = null, syncBusy = false, syncTimer = null, syncMsg = '', iosMerged = false;
 
 // Fusionne les données d'un autre appareil dans les données locales
 async function mergeData(r){
@@ -705,12 +707,43 @@ function readSyncText(txt){
   return d;
 }
 
-// --- PC : fichier mémorisé, synchronisé automatiquement ---
+// --- PC : dossier mémorisé, synchronisé automatiquement ---
+// Le dossier contient le fichier JSON + une copie de chaque PDF (ex. « 2025-03 - ACME SAS.pdf »).
 function scheduleSync(){ if(!syncHandle) return; clearTimeout(syncTimer); syncTimer = setTimeout(()=>syncNow(false), 2000); }
 async function syncPermission(interactive){
-  const o = {mode:'readwrite'};
-  if(await syncHandle.queryPermission(o) === 'granted') return true;
-  return interactive && (await syncHandle.requestPermission(o)) === 'granted';
+  const h = syncDir || syncHandle, o = {mode:'readwrite'};   // l'accès au dossier couvre aussi le JSON
+  if(await h.queryPermission(o) === 'granted') return true;
+  return interactive && (await h.requestPermission(o)) === 'granted';
+}
+// Nom lisible du PDF : « AAAA-MM - Employeur » (+ nom du déclarant 2), sans caractères interdits par Windows
+function pdfFileName(p){
+  let n = `${p.year}-${String(p.month).padStart(2,'0')} - ${p.employer || 'Employeur'}`;
+  if(p.declarant === '2') n += ` - ${db.names[2] || 'Déclarant 2'}`;
+  return n.replace(/"/g, '').replace(/[\\/:*?<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+async function fileExists(dir, name){ try{ await dir.getFileHandle(name); return true; }catch(e){ return false; } }
+// Copie les PDF à la racine du dossier de synchro (seulement ceux qui manquent ou dont le nom a changé)
+async function writePdfFiles(dir){
+  const map = JSON.parse(localStorage.getItem(PDF_MAP) || '{}'), used = new Set(), oldNames = [];
+  let written = 0;
+  const slips = db.payslips.filter(p=>p.pdfId).sort((a,b)=>a.year-b.year || a.month-b.month || String(a.id).localeCompare(String(b.id)));
+  for(const p of slips){
+    const base = pdfFileName(p);
+    let name = base + '.pdf', k = 2;
+    while(used.has(name.toLowerCase())) name = `${base} (${k++}).pdf`;   // 2 fiches le même mois chez le même employeur
+    used.add(name.toLowerCase());
+    const exists = await fileExists(dir, name);
+    if(exists && (map[p.pdfId] === name || !map[p.pdfId])){ map[p.pdfId] = name; continue; }   // déjà présent
+    const blob = await pdfGet(p.pdfId); if(!blob) continue;
+    const w = await (await dir.getFileHandle(name, {create:true})).createWritable();
+    await w.write(blob); await w.close(); written++;
+    if(map[p.pdfId] && map[p.pdfId] !== name) oldNames.push(map[p.pdfId]);   // fiche renommée (mois / employeur modifié)
+    map[p.pdfId] = name;
+  }
+  // Supprime l'ancienne copie d'une fiche renommée (uniquement un fichier créé par l'application)
+  for(const old of oldNames) if(!used.has(old.toLowerCase())) try{ await dir.removeEntry(old); }catch(e){}
+  localStorage.setItem(PDF_MAP, JSON.stringify(map));
+  return written;
 }
 async function syncNow(interactive){
   if(!syncHandle){ if(interactive) syncClick(); return; }
@@ -721,23 +754,28 @@ async function syncNow(interactive){
     const r = txt.trim() ? await mergeData(readSyncText(txt)) : {added:0,updated:0,removed:0,settings:0};
     const out = JSON.stringify(await buildExport(true));
     if(out !== txt){ const w = await syncHandle.createWritable(); await w.write(out); await w.close(); }   // n'écrit que si nécessaire
+    const nPdf = syncDir ? await writePdfFiles(syncDir) : 0;
     localStorage.setItem(SYNC_LAST, now());
     afterSync(r);
+    if(nPdf){ syncMsg = syncMsg.replace(/\.$/, '') + ` · ${nPdf} PDF copié(s) dans le dossier.`; renderSyncStatus(); }
   }catch(e){ console.error(e); syncMsg = '❌ Échec de la synchronisation : ' + e.message + '.'; renderSyncStatus(); }
   finally{ syncBusy = false; }
 }
-async function pickSyncFile(create){
-  const types = [{description:'Synchronisation fiches de paie', accept:{'application/json':['.json']}}];
-  try{
-    syncHandle = create ? await showSaveFilePicker({suggestedName:SYNC_NAME, types})
-                        : (await showOpenFilePicker({types}))[0];
-  }catch(e){ if(e.name!=='AbortError') alert('Impossible de choisir ce fichier : '+e.message); return; }
-  await kvSet('syncHandle', syncHandle);
+// Choix du dossier de synchro : le JSON y est créé (ou repris s'il existe déjà) et les PDF y sont copiés
+async function pickSyncDir(){
+  let dir;
+  try{ dir = await showDirectoryPicker({id:'fdp-sync', mode:'readwrite'}); }
+  catch(e){ if(e.name!=='AbortError') alert('Impossible de choisir ce dossier : '+e.message); return; }
+  if(syncDir && !(await syncDir.isSameEntry(dir))) localStorage.removeItem(PDF_MAP);   // nouveau dossier : tout recopier
+  syncDir = dir;
+  syncHandle = await dir.getFileHandle(SYNC_NAME, {create:true});
+  await kvSet('syncDir', syncDir); await kvSet('syncHandle', syncHandle);
   await syncNow(true); render();
 }
 async function forgetSync(){
-  if(!confirm('Arrêter la synchronisation sur cet appareil ? (Vos données et le fichier ne sont pas effacés.)')) return;
-  syncHandle = null; await kvDel('syncHandle'); syncMsg = ''; render();
+  if(!confirm('Arrêter la synchronisation sur cet appareil ? (Vos données, le fichier et les PDF du dossier ne sont pas effacés.)')) return;
+  syncHandle = null; syncDir = null; await kvDel('syncHandle'); await kvDel('syncDir');
+  localStorage.removeItem(PDF_MAP); syncMsg = ''; render();
 }
 
 // --- iPhone : ① ouvrir le fichier (récupère les modifs du PC), ② l'enregistrer (envoie les siennes) ---
@@ -755,11 +793,15 @@ async function iosSyncSave(){
 
 function syncCard(){
   const intro = `<p class="muted">Le PC et l'iPhone partagent un fichier <b>${SYNC_NAME}</b> rangé dans un dossier commun : votre <b>NAS</b> (recommandé), iCloud Drive ou OneDrive. Chaque appareil y fusionne ses données : les fiches ajoutées, modifiées ou supprimées d'un côté se retrouvent de l'autre. Avec un NAS, rien ne sort de chez vous.</p>`;
-  const pc = syncHandle
-    ? `<p>Fichier synchronisé : <b>${esc(syncHandle.name)}</b> — mis à jour automatiquement à chaque modification et à chaque retour dans l'application.</p>
-       <div class="row"><button class="btn" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="pickSyncFile(false)">Changer de fichier</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
-    : `<div class="row"><button class="btn" onclick="pickSyncFile(false)">Choisir le fichier existant</button><button class="btn sec" onclick="pickSyncFile(true)">Créer le fichier de synchro</button></div>
-       <p class="muted">Rangez-le sur le <b>NAS</b>, via un lecteur réseau (Explorateur → clic droit sur « Ce PC » → « Connecter un lecteur réseau » → <code>\\\\IP-du-NAS\\partage</code>), ou dans iCloud Drive. Si l'iPhone a déjà créé le fichier, choisissez « fichier existant ».</p>`;
+  const pc = syncDir
+    ? `<p>Dossier synchronisé : <b>${esc(syncDir.name)}</b> — le fichier ${SYNC_NAME} et une copie de chaque PDF (ex. « 2025-03 - Employeur.pdf ») y sont mis à jour automatiquement.</p>
+       <div class="row"><button class="btn" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="pickSyncDir()">Changer de dossier</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
+    : syncHandle
+    ? `<p>Fichier synchronisé : <b>${esc(syncHandle.name)}</b> — mis à jour automatiquement.</p>
+       <div class="box info">📁 Nouveau : pour avoir aussi les PDF en vrais fichiers à côté du JSON, choisissez le <b>dossier</b> qui contient ${SYNC_NAME}.</div>
+       <div class="row"><button class="btn" onclick="pickSyncDir()">📁 Choisir le dossier</button><button class="btn sec" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
+    : `<div class="row"><button class="btn" onclick="pickSyncDir()">📁 Choisir le dossier de synchro</button></div>
+       <p class="muted">Choisissez un dossier sur le <b>NAS</b>, via un lecteur réseau (Explorateur → clic droit sur « Ce PC » → « Connecter un lecteur réseau » → <code>\\\\IP-du-NAS\\partage</code>), ou dans iCloud Drive. Le fichier ${SYNC_NAME} y est créé (ou repris si l'iPhone l'a déjà créé), et chaque PDF y est copié.</p>`;
   const ios = `<div class="row">
       <label class="btn ${iosMerged?'sec':''}" style="margin:0;${iosMerged?'color:var(--ink)':''}">① Ouvrir le fichier de synchro<input type="file" accept=".json,application/json" hidden onchange="iosSyncOpen(this.files[0])"></label>
       <button class="btn ${iosMerged?'':'sec'}" onclick="iosSyncSave()">② Enregistrer le fichier synchronisé</button></div>
@@ -773,7 +815,7 @@ function syncClick(){
 }
 async function initSync(){
   if(!hasFS) return;
-  try{ syncHandle = (await kvGet('syncHandle')) || null; }catch(e){ syncHandle = null; }
+  try{ syncHandle = (await kvGet('syncHandle')) || null; syncDir = (await kvGet('syncDir')) || null; }catch(e){ syncHandle = null; syncDir = null; }
   if(syncHandle){ await syncNow(false); if(tab==='settings') render(); }
   document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') syncNow(false); });
 }
