@@ -87,6 +87,8 @@
   </div>
   <label style="margin:0">Année des revenus
     <select id="yearSel" style="width:auto;margin-left:6px"></select></label>
+  <label style="margin:0">Déclarant
+    <select id="whoSel" style="width:auto;margin-left:6px"></select></label>
 </header>
 <main id="app"></main>
 <div id="modalRoot"></div>
@@ -122,6 +124,8 @@ const KM_CV = { voiture:{'3':'3 CV et moins','4':'4 CV','5':'5 CV','6':'6 CV','7
 let db = load();
 let tab = 'dash';
 let year = pickDefaultYear();
+// Filtre déclarant : 'all' (tous) ou '1' / '2' ; mémorisé sur l'appareil
+let who = localStorage.getItem('fdp-who') || 'all';
 
 function load(){
   try{ const d = JSON.parse(localStorage.getItem(LS_KEY)); if(d) return Object.assign(blank(), d); }catch(e){}
@@ -740,11 +744,16 @@ function render(){
   $('#nav').innerHTML = TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
   const ys = new Set(db.payslips.map(p=>p.year)); ys.add(year); ys.add(new Date().getFullYear());
   $('#yearSel').innerHTML = [...ys].sort((a,b)=>b-a).map(y=>`<option ${y==year?'selected':''}>${y}</option>`).join('');
+  $('#whoSel').innerHTML = [['all','Tous'],['1',db.names[1]],['2',db.names[2]]].map(([v,l])=>`<option value="${v}" ${who===v?'selected':''}>${esc(l)}</option>`).join('');
   ({dash:renderDash, slips:renderSlips, leave:renderLeave, tax:renderTax, settings:renderSettings})[tab]();
   renderSyncLast();
 }
 $('#yearSel').onchange = e => { year = +e.target.value; render(); };
-const slipsOf = y => db.payslips.filter(p=>p.year==y).sort((a,b)=>a.month-b.month || a.employer.localeCompare(b.employer));
+$('#whoSel').onchange = e => { who = e.target.value; localStorage.setItem('fdp-who', who); render(); };
+const byWho = p => who === 'all' || p.declarant === who;
+// Fiches d'une année ; filtrées sur le déclarant choisi, sauf allPeople (calcul de l'impôt du foyer)
+const slipsOf = (y, allPeople=false) => db.payslips.filter(p=>p.year==y && (allPeople || byWho(p))).sort((a,b)=>a.month-b.month || (a.employer||'').localeCompare(b.employer||''));
+const whoLabel = () => who === 'all' ? '' : ` — ${db.names[who] || 'Déclarant ' + who}`;
 
 function renderDash(){
   const s = slipsOf(year);
@@ -774,7 +783,7 @@ function renderDash(){
   ${s.length && missing.length ? `<div class="box">Mois sans fiche en ${year} : <b>${missing.join(', ')}</b></div>`:''}
   ${db.payslips.length && (!db.lastBackup || Date.now()-db.lastBackup > 30*864e5) ? `<div class="box">💾 Pensez à exporter une sauvegarde (Paramètres → « Exporter avec les PDF »).</div>`:''}
   ${s.some(p=>p.toCheck) ? `<div class="box">${s.filter(p=>p.toCheck).length} fiche(s) importée(s) automatiquement restent à vérifier.</div>`:''}
-  <div class="card"><h2>Mois par mois — ${year}</h2>
+  <div class="card"><h2>Mois par mois — ${year}${whoLabel()}</h2>
     ${s.length? `<svg viewBox="0 0 ${W} ${H}" width="100%">${bars}</svg>
     <div class="row muted"><span><span class="tag" style="background:#dbe4fb">■</span> Brut</span><span><span class="tag" style="background:#2f5bd3;color:#fff">■</span> Net imposable</span><span><span class="tag" style="background:#e0a43a;color:#fff">■</span> Prélèvement à la source</span></div>`
     : `<div class="drop" id="drop">Aucune fiche pour ${year}. Allez dans « Fiches de paie » pour importer vos PDF.</div>`}
@@ -806,11 +815,11 @@ function renderSlips(){
   const s = slipsOf(year);
   $('#app').innerHTML = `
   <div class="card">
-    <div class="row"><h2 style="margin:0">Fiches de paie ${year}</h2><span class="sp"></span>
+    <div class="row"><h2 style="margin:0">Fiches de paie ${year}${whoLabel()}</h2><span class="sp"></span>
       <label class="btn sec" style="margin:0;color:var(--ink)">📄 Importer des PDF<input type="file" accept="application/pdf" multiple hidden onchange="importFiles(this.files)"></label>
       <button class="btn sec" onclick="startScan()">📷 Photographier</button>
       <button class="btn" onclick="editPayslip()">+ Saisie manuelle</button></div>
-    ${s.some(p=>p.pdfId) ? `<div class="row" style="margin-top:10px"><button class="btn sec" onclick="rereadAll()">🔄 Relire tous les PDF ${year}</button>
+    ${s.some(p=>p.pdfId) ? `<div class="row" style="margin-top:10px"><button class="btn sec" onclick="rereadAll()">🔄 Relire tous les PDF ${year}${whoLabel()}</button>
       <span class="muted">Met à jour les montants des fiches avec la lecture automatique la plus récente.</span></div>` : ''}
     <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…), « 📷 Photographier » pour une fiche papier, ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
   </div>
@@ -825,7 +834,7 @@ function renderSlips(){
         <button class="btn sec sm" onclick="delPayslip('${p.id}')">✕</button></td></tr>`).join('')}
     <tr><th>Total</th><th></th><th></th><th class="n">${eur(sum(s,p=>p.brut))}</th><th class="n">${eur(sum(s,p=>p.netImposable))}</th><th class="n">${eur(sum(s,p=>p.pas))}</th><th class="n">${eur(sum(s,p=>p.netPaye))}</th><th class="n">${eur(sum(s,primesTotal))}</th><th></th></tr>
   </table></div>
-  <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn bad sm" onclick="deleteYear()">🗑 Supprimer les ${s.length} fiche(s) de ${year}</button></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
+  <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn bad sm" onclick="deleteYear()">🗑 Supprimer les ${s.length} fiche(s) de ${year}${whoLabel()}</button></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
   bindDrop();
 }
 
@@ -865,7 +874,7 @@ const addOrNull = (...v) => v.every(x=>x == null) ? null : round2(v.reduce((a,x)
 function renderLeave(){
   // Un suivi par personne et par employeur (les compteurs repartent de zéro chez un nouvel employeur)
   const groups = {};
-  for(const p of db.payslips.filter(hasLeave)) (groups[p.declarant + '|' + (p.employer||'—')] ||= []).push(p);
+  for(const p of db.payslips.filter(p=>hasLeave(p) && byWho(p))) (groups[p.declarant + '|' + (p.employer||'—')] ||= []).push(p);
   const cards = Object.values(groups).map(all=>{
     all.sort((a,b)=>a.year-b.year || a.month-b.month);
     const mode = Object.fromEntries(LEAVE_KEYS.map(([k])=>[k, leaveMode(all, k)]));
@@ -930,7 +939,7 @@ async function openPdf(id){ const b = await pdfGet(id); if(!b) return alert('PDF
 async function deleteYear(){
   const s = slipsOf(year);
   if(!s.length) return;
-  const typed = prompt(`Supprimer les ${s.length} fiche(s) de paie de ${year} ?
+  const typed = prompt(`Supprimer les ${s.length} fiche(s) de paie de ${year}${whoLabel()} ?
 
 `
     + `Les montants, les congés et les PDF enregistrés dans l'application seront effacés sur cet appareil, et sur vos autres appareils à la prochaine synchronisation. `
@@ -1046,7 +1055,7 @@ function savePayslip(id){
 /* ===================== Impôts ===================== */
 function bareme(q, tr){ let t=0; tr.forEach(([low,rate],i)=>{ const up = tr[i+1]?.[0] ?? Infinity; if(q>low) t += (Math.min(q,up)-low)*rate; }); return t; }
 function computeTax(y){
-  const cfg = yearCfg(y), {p, exact, from} = paramsFor(y), s = slipsOf(y);
+  const cfg = yearCfg(y), {p, exact, from} = paramsFor(y), s = slipsOf(y, true);
   const decl = cfg.couple ? ['1','2'] : ['1'];
   const per = decl.map(d=>{
     const a = s.filter(x=>x.declarant===d);
@@ -1073,7 +1082,7 @@ function renderTax(){
   const t = computeTax(year), c = t.cfg;
   const cases = {'1':{sal:'1AJ',fr:'1AK',hs:'1GH'}, '2':{sal:'1BJ',fr:'1BK',hs:'1HH'}};
   const checks = t.per.map(x=>{
-    const dec = slipsOf(year).filter(p=>p.declarant===x.d && p.month===12 && num(p.cumulNetImposable)>0);
+    const dec = slipsOf(year, true).filter(p=>p.declarant===x.d && p.month===12 && num(p.cumulNetImposable)>0);
     const cum = sum(dec,p=>p.cumulNetImposable);
     return dec.length && Math.abs(cum - x.salaires) > 1 ? `<div class="box">${esc(db.names[x.d])} : la somme des fiches (${eur(x.salaires)}) diffère du cumul net imposable de décembre (${eur(cum)}). Une fiche manque peut-être, ou un montant est à corriger.</div>` : '';
   }).join('');
