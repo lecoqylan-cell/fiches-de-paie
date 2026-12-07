@@ -314,14 +314,16 @@ async function importFiles(files){
   if(!window.pdfjsLib){ alert("Le lecteur PDF n'a pas pu se charger (connexion internet requise la première fois). Vous pouvez saisir les fiches manuellement."); return; }
   const added = [];
   for(const f of files){
-    let r = {}, ocr = false;
+    let r = {}, ocr = false, decl = null;
     try{
       const ex = await extractLines(f, (i,n,p)=>{ if(!$('#busyMsg')) showBusy(ocrMsg(f.name,i,n,p)); else setBusy(ocrMsg(f.name,i,n,p)); });
-      ocr = ex.ocr; r = parsePayslip(ex.lines, {ocr});
+      ocr = ex.ocr; r = parsePayslip(ex.lines, {ocr}); decl = detectDeclarant(ex.lines);
     }catch(e){ console.error(e); }
     hideBusy();
-    const lastEmp = db.payslips.at(-1)?.employer || '';
-    const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant:'1',
+    const declarant = decl || '1';
+    // Employeur par défaut : celui de la dernière fiche de la même personne
+    const lastEmp = db.payslips.filter(x=>x.declarant===declarant).at(-1)?.employer || db.payslips.at(-1)?.employer || '';
+    const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant, declAuto: !!decl,
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
       netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes: ocr ? 'Lu par OCR (PDF scanné) : vérifier chaque montant.' : '', fileName:f.name,
       toCheck:true, pdfId:uid(), updatedAt:now() };
@@ -331,6 +333,33 @@ async function importFiles(files){
   save();
   if(added.length===1){ year = added[0].year; render(); editPayslip(added[0].id); }
   else { tab='slips'; render(); alert(`${added.length} fiches importées. Les lignes surlignées sont à vérifier (cliquez sur « Modifier »).`); }
+}
+
+/* ---------- Reconnaissance du déclarant d'après le nom imprimé sur la fiche ---------- */
+const isDefaultName = n => !n || /^D[ée]clarant \d$/i.test(n.trim());
+// Vrai si a et b diffèrent d'au plus une lettre (tolère une petite erreur d'OCR)
+function near(a, b){
+  if(a === b) return true;
+  if(Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, diff = 0;
+  while(i < a.length && j < b.length){
+    if(a[i] === b[j]){ i++; j++; continue; }
+    if(++diff > 1) return false;
+    if(a.length > b.length) i++; else if(b.length > a.length) j++; else { i++; j++; }
+  }
+  return diff + (a.length - i) + (b.length - j) <= 1;
+}
+// Renvoie '1' ou '2' selon le nom trouvé sur la fiche, ou null si indécidable (noms non renseignés, égalité…)
+function detectDeclarant(lines){
+  const words = [...new Set(norm(lines.join(' ')).split(/[^A-Z]+/).filter(w=>w.length >= 3))];
+  const score = d => {
+    if(isDefaultName(db.names[d])) return 0;
+    const tokens = norm(db.names[d]).split(/[^A-Z]+/).filter(t=>t.length >= 3);
+    return tokens.filter(t => words.includes(t) || (t.length >= 5 && words.some(w=>near(w, t)))).length;
+  };
+  const s1 = score('1'), s2 = score('2');
+  if(s1 === s2) return null;
+  return s1 > s2 ? '1' : '2';
 }
 
 /* ===================== Photographier une fiche (appareil photo → PDF) ===================== */
@@ -507,6 +536,10 @@ function editPayslip(id){
   $('#modalRoot').innerHTML = `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
     <h2>${id?'Modifier':'Nouvelle'} fiche de paie ${p.fileName?`<span class="muted">— ${esc(p.fileName)}</span>`:''}</h2>
     ${p.toCheck?`<div class="box">Montants lus automatiquement : comparez-les avec la fiche${p.pdfId?` (<a href="#" onclick="openPdf('${p.pdfId}');return false">ouvrir le PDF</a>)`:''} avant de valider.</div>`:''}
+    ${p.toCheck ? (isDefaultName(db.names[1])
+        ? `<div class="box">👤 Renseignez vos prénoms/noms dans <b>Paramètres → Déclarants</b> : l'application reconnaîtra alors automatiquement à qui appartient chaque fiche.</div>`
+        : p.declAuto ? `<div class="box info">👤 Personne reconnue sur la fiche : <b>${esc(db.names[p.declarant])}</b>.</div>`
+        : `<div class="box">👤 Nom de la personne non reconnu sur la fiche : choisissez le déclarant ci-dessous.</div>`) : ''}
     ${p.pdfId?`<div class="row" style="margin-bottom:12px"><button class="btn sec sm" onclick="rereadPdf('${p.pdfId}')">🔍 Relire le PDF</button><span class="muted">Remplit les montants et la période à partir du PDF (OCR si c'est un scan).</span></div>`:''}
     <div class="grid">
       <div><label>Mois</label><select id="f_month">${MONTHS.map((m,i)=>`<option value="${i+1}" ${p.month==i+1?'selected':''}>${m}</option>`).join('')}</select></div>
@@ -544,8 +577,10 @@ async function rereadPdf(pdfId){
   if(r.month) $('#f_month').value = r.month;
   if(r.year) $('#f_year').value = r.year;
   if(r.employer && !$('#f_employer').value) $('#f_employer').value = r.employer;
+  const decl = detectDeclarant(ex.lines);
+  if(decl) $('#f_declarant').value = decl;
   if(ex.ocr && !$('#f_notes').value) $('#f_notes').value = 'Lu par OCR (PDF scanné) : vérifier chaque montant.';
-  alert(n ? `${n} montant(s) lu(s)${ex.ocr ? ' par OCR' : ''}${r.month ? ' + la période' : ''}. Vérifiez-les avec le PDF, puis enregistrez.`
+  alert(n ? `${n} montant(s) lu(s)${ex.ocr ? ' par OCR' : ''}${r.month ? ' + la période' : ''}${decl ? ` · personne : ${db.names[decl]}` : ''}. Vérifiez-les avec le PDF, puis enregistrez.`
           : "Aucun montant reconnu sur ce PDF : saisissez-les à la main.");
 }
 function savePayslip(id){
