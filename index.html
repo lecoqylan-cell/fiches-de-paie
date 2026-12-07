@@ -333,6 +333,83 @@ async function importFiles(files){
   else { tab='slips'; render(); alert(`${added.length} fiches importées. Les lignes surlignées sont à vérifier (cliquez sur « Modifier »).`); }
 }
 
+/* ===================== Photographier une fiche (appareil photo → PDF) ===================== */
+// Chaque photo devient une page. Les pages sont assemblées en un vrai PDF, puis importées comme
+// un PDF normal (lecture OCR, stockage, synchronisation et classement sur le NAS par le PC).
+let scanPages = [];   // [{jpg: Uint8Array, w, h, thumb}]
+function startScan(){ scanPages = []; renderScan(); }
+function renderScan(){
+  const n = scanPages.length;
+  $('#modalRoot').innerHTML = `<div class="modal"><div class="card">
+    <h2>📷 Photographier une fiche de paie</h2>
+    <div class="box info">Posez la fiche à plat, bien éclairée, sans reflet, et cadrez toute la page bien droite. Une photo par page.</div>
+    ${n ? `<div class="row" style="margin:12px 0;align-items:flex-start">${scanPages.map((p,i)=>`
+      <div style="text-align:center"><img src="${p.thumb}" style="height:120px;border:1px solid var(--line);border-radius:6px;display:block">
+        <span class="muted">Page ${i+1}</span> <button class="btn sec sm" onclick="scanPages.splice(${i},1);renderScan()">✕</button></div>`).join('')}</div>`
+        : `<p class="muted">Aucune page pour l'instant.</p>`}
+    <div class="row">
+      <label class="btn ${n?'sec':''}" style="margin:0;${n?'color:var(--ink)':''}">📷 ${n?'Ajouter une page':'Prendre la photo'}<input type="file" accept="image/*" capture="environment" hidden onchange="addScanFiles(this.files)"></label>
+      <label class="btn sec" style="margin:0;color:var(--ink)">🖼 Depuis Photos<input type="file" accept="image/*" multiple hidden onchange="addScanFiles(this.files)"></label>
+    </div>
+    <div class="row" style="margin-top:16px"><span class="sp"></span>
+      <button class="btn sec" onclick="scanPages=[];closeModal()">Annuler</button>
+      <button class="btn" ${n?'':'disabled style="opacity:.5"'} onclick="finishScan()">Créer le PDF et lire la fiche${n>1?` (${n} pages)`:''}</button></div>
+  </div></div>`;
+}
+// Photo → JPEG redimensionné (grand côté 3508 px max = A4 à 300 dpi), orientation de l'iPhone respectée par le navigateur
+async function photoToPage(file){
+  const url = URL.createObjectURL(file);
+  try{
+    const img = await new Promise((res,rej)=>{ const i = new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error('image illisible')); i.src = url; });
+    const k = Math.min(1, 3508 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,w,h); ctx.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise(r=>c.toBlob(r, 'image/jpeg', 0.85));
+    const t = document.createElement('canvas'), tk = 160 / h; t.width = Math.round(w*tk); t.height = 160;
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+    return { jpg: new Uint8Array(await blob.arrayBuffer()), w, h, thumb: t.toDataURL('image/jpeg', 0.7) };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addScanFiles(files){
+  for(const f of [...files]){
+    try{ scanPages.push(await photoToPage(f)); }
+    catch(e){ alert(`Photo « ${f.name} » illisible (${e.message}).`); }
+  }
+  renderScan();
+}
+// Fabrique un PDF (une image JPEG pleine page par page), sans bibliothèque externe
+function makePdf(pages){
+  const enc = new TextEncoder(), chunks = [], offs = [];
+  let len = 0;
+  const push = c => { const b = typeof c === 'string' ? enc.encode(c) : c; chunks.push(b); len += b.length; };
+  const obj = (n, parts) => { offs[n] = len; push(`${n} 0 obj\n`); parts.forEach(push); push('\nendobj\n'); };
+  push('%PDF-1.4\n'); push(new Uint8Array([37,226,227,207,211,10]));
+  const N = pages.length;
+  obj(1, ['<< /Type /Catalog /Pages 2 0 R >>']);
+  obj(2, [`<< /Type /Pages /Kids [${pages.map((_,i)=>`${3+3*i} 0 R`).join(' ')}] /Count ${N} >>`]);
+  pages.forEach((p,i)=>{
+    const W = 595.28, H = +(W * p.h / p.w).toFixed(2), pn = 3 + 3*i;   // largeur A4, hauteur selon la photo
+    const cs = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    obj(pn,   [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${pn+2} 0 R >> >> /Contents ${pn+1} 0 R >>`]);
+    obj(pn+1, [`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`]);
+    obj(pn+2, [`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpg.length} >>\nstream\n`, p.jpg, '\nendstream']);
+  });
+  const xref = len, size = 3 + 3*N;
+  push(`xref\n0 ${size}\n0000000000 65535 f \n` + offs.slice(1).map(o=>String(o).padStart(10,'0') + ' 00000 n \n').join(''));
+  push(`trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  const out = new Uint8Array(len); let p = 0;
+  for(const c of chunks){ out.set(c, p); p += c.length; }
+  return out;
+}
+async function finishScan(){
+  if(!scanPages.length) return;
+  const d = new Date(), stamp = `${d.toISOString().slice(0,10)} ${String(d.getHours()).padStart(2,'0')}h${String(d.getMinutes()).padStart(2,'0')}`;
+  const file = new File([makePdf(scanPages)], `Fiche photographiée ${stamp}.pdf`, {type:'application/pdf'});
+  scanPages = []; closeModal();
+  await importFiles([file]);   // lecture OCR, enregistrement, puis fenêtre de vérification
+}
+
 /* ===================== Rendu ===================== */
 const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],['tax','Impôts'],['settings','Paramètres']];
 function render(){
@@ -390,8 +467,9 @@ function renderSlips(){
   <div class="card">
     <div class="row"><h2 style="margin:0">Fiches de paie ${year}</h2><span class="sp"></span>
       <label class="btn sec" style="margin:0;color:var(--ink)">📄 Importer des PDF<input type="file" accept="application/pdf" multiple hidden onchange="importFiles(this.files)"></label>
+      <button class="btn sec" onclick="startScan()">📷 Photographier</button>
       <button class="btn" onclick="editPayslip()">+ Saisie manuelle</button></div>
-    <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…) ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
+    <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…), « 📷 Photographier » pour une fiche papier, ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
   </div>
   <div class="card">${s.length? `<div class="tw"><table>
     <tr><th>Mois</th><th>Employeur</th><th>Décl.</th><th class="n">Brut</th><th class="n">Net imposable</th><th class="n">PAS</th><th class="n">Net versé</th><th></th></tr>
