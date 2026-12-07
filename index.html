@@ -764,7 +764,8 @@ function renderSlips(){
         <button class="btn sec sm" onclick="editPayslip('${p.id}')">Modifier</button>
         <button class="btn sec sm" onclick="delPayslip('${p.id}')">✕</button></td></tr>`).join('')}
     <tr><th>Total</th><th></th><th></th><th class="n">${eur(sum(s,p=>p.brut))}</th><th class="n">${eur(sum(s,p=>p.netImposable))}</th><th class="n">${eur(sum(s,p=>p.pas))}</th><th class="n">${eur(sum(s,p=>p.netPaye))}</th><th></th></tr>
-  </table></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
+  </table></div>
+  <div class="row" style="margin-top:12px"><span class="sp"></span><button class="btn bad sm" onclick="deleteYear()">🗑 Supprimer les ${s.length} fiche(s) de ${year}</button></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
   bindDrop();
 }
 
@@ -865,6 +866,28 @@ function bindDrop(){
   d.ondrop = e=>{e.preventDefault(); d.classList.remove('over'); importFiles(e.dataTransfer.files);};
 }
 async function openPdf(id){ const b = await pdfGet(id); if(!b) return alert('PDF introuvable dans ce navigateur.'); window.open(URL.createObjectURL(b),'_blank'); }
+// Supprime toutes les fiches de l'année affichée (confirmation en tapant l'année)
+async function deleteYear(){
+  const s = slipsOf(year);
+  if(!s.length) return;
+  const typed = prompt(`Supprimer les ${s.length} fiche(s) de paie de ${year} ?
+
+`
+    + `Les montants, les congés et les PDF enregistrés dans l'application seront effacés sur cet appareil, et sur vos autres appareils à la prochaine synchronisation. `
+    + `Les PDF déjà classés dans le dossier de synchronisation (NAS / OneDrive) sont conservés.
+
+Pour confirmer, tapez l'année : ${year}`);
+  if(typed === null) return;
+  if(typed.trim() !== String(year)) return alert("Année non confirmée : rien n'a été supprimé.");
+  for(const p of s){
+    if(p.pdfId) await pdfDel(p.pdfId);
+    db.deleted[p.id] = now();   // propage la suppression aux autres appareils
+  }
+  const ids = new Set(s.map(p=>p.id));
+  db.payslips = db.payslips.filter(p=>!ids.has(p.id));
+  save(); render();
+  alert(`${s.length} fiche(s) de ${year} supprimée(s).`);
+}
 async function delPayslip(id){
   const p = db.payslips.find(x=>x.id===id);
   if(!confirm(`Supprimer la fiche ${MONTHS[p.month-1]} ${p.year} (${p.employer}) ?`)) return;
