@@ -757,6 +757,16 @@ function leaveTaken(k, mode, p, prev){
   const d = round2(c.pris - pc.pris);
   return d < -0.01 ? c.pris : d;   // le cumul baisse : nouvelle période (juin pour les CP, janvier pour les RTT)
 }
+// Unité des RTT par employeur : certains les comptent en heures (7,40 h = une journée). Choix enregistré,
+// sinon deviné : des « pris » non entiers multiples d'une journée ou demi-journée type (7,4 h, 3,7 h…) = heures.
+const rttKey = e => norm(e || '—').replace(/[^A-Z0-9]/g, '');
+function rttUnit(employer, all){
+  const s = (db.rttUnit || {})[rttKey(employer)];
+  if(s) return s.u;
+  const vals = all.map(p=>p.leave?.rtt?.pris).filter(v=>v > 0);
+  return vals.some(v=>!Number.isInteger(v) && [7.4, 7.5, 7.8, 7, 3.7, 3.9].some(h=>Math.abs(v/h - Math.round(v/h)) < 0.01)) ? 'h' : 'j';
+}
+function setRttUnit(employer, u){ db.rttUnit ||= {}; db.rttUnit[rttKey(employer)] = {u, _t: now()}; save(); render(); }
 const addOrNull = (...v) => v.every(x=>x == null) ? null : round2(v.reduce((a,x)=>a + (x||0), 0));
 function renderLeave(){
   // Un suivi par personne et par employeur (les compteurs repartent de zéro chez un nouvel employeur)
@@ -775,28 +785,32 @@ function renderLeave(){
     }).filter(x=>x.p.year == year);
     if(!rows.length) return '';
     const last = rows.at(-1).p, L = last.leave, p0 = rows[0].p;
+    const u = rttUnit(last.employer, all), uL = u === 'h' ? 'h' : 'j', uTxt = u === 'h' ? 'heures' : 'jours';
     const totCp = sum(rows, x=>x.cp), totRtt = sum(rows, x=>x.rtt);
     const cpRest = (L.cpN1?.solde ?? null) == null && (L.cpN?.solde ?? null) == null ? null : (L.cpN1?.solde||0) + (L.cpN?.solde||0);
     // Graphique : jours pris par mois
     const W = 760, H = 150, bw = W/12, byM = MONTHS.map((_,i)=>rows.find(x=>x.p.month===i+1));
     const max = Math.max(1, ...byM.map(x=>Math.max(x?.cp||0, x?.rtt||0)));
     const bars = byM.map((x,i)=>{ const hc = (x?.cp||0)/max*(H-40), hr = (x?.rtt||0)/max*(H-40);
-      return `<g><title>${MONTHS[i]} — CP pris ${jours(x?.cp)} j, RTT pris ${jours(x?.rtt)} j</title>
+      return `<g><title>${MONTHS[i]} — CP pris ${jours(x?.cp)} j, RTT pris ${jours(x?.rtt)} ${uL}</title>
         <rect x="${i*bw+10}" y="${H-20-hc}" width="${bw/2-12}" height="${hc}" fill="#2f5bd3" rx="2"/>
         <rect x="${i*bw+bw/2+2}" y="${H-20-hr}" width="${bw/2-12}" height="${hr}" fill="#e0a43a" rx="2"/>
         <text x="${i*bw+bw/2}" y="${H-5}" text-anchor="middle">${MONTHS[i].slice(0,3)}</text></g>`; }).join('');
     return `<div class="card"><h2>${esc(db.names[last.declarant]||last.declarant)} — ${esc(last.employer||'')}</h2>
       <div class="kpis">
         <div class="kpi"><div class="l">CP restants</div><div class="v">${jours(cpRest)} j</div><div class="muted">N-1 : ${jours(L.cpN1?.solde)} · N : ${jours(L.cpN?.solde)}</div></div>
-        <div class="kpi"><div class="l">RTT restants</div><div class="v">${jours(L.rtt?.solde)} j</div></div>
+        <div class="kpi"><div class="l">RTT restants</div><div class="v">${jours(L.rtt?.solde)} ${uL}</div></div>
         <div class="kpi"><div class="l">CP pris en ${year}</div><div class="v">${jours(totCp)} j</div></div>
-        <div class="kpi"><div class="l">RTT pris en ${year}</div><div class="v">${jours(totRtt)} j</div></div>
+        <div class="kpi"><div class="l">RTT pris en ${year}</div><div class="v">${jours(totRtt)} ${uL}</div></div>
       </div>
+      <div class="row muted" style="margin-top:8px">RTT comptés en :
+        <button class="btn sm ${u==='j'?'':'sec'}" onclick="setRttUnit(${esc(JSON.stringify(last.employer||''))}, 'j')">jours</button>
+        <button class="btn sm ${u==='h'?'':'sec'}" onclick="setRttUnit(${esc(JSON.stringify(last.employer||''))}, 'h')">heures</button></div>
       <p class="muted">Soldes d'après la fiche de ${MONTHS[last.month-1]} ${last.year}.${rows[0].cp == null ? ` Jours pris de ${MONTHS[p0.month-1]} inconnus (pas de fiche du mois précédent).` : ''}</p>
       <svg viewBox="0 0 ${W} ${H}" width="100%">${bars}</svg>
-      <div class="row muted"><span><span class="tag" style="background:#2f5bd3;color:#fff">■</span> CP pris</span><span><span class="tag" style="background:#e0a43a;color:#fff">■</span> RTT pris</span></div>
+      <div class="row muted"><span><span class="tag" style="background:#2f5bd3;color:#fff">■</span> CP pris</span><span><span class="tag" style="background:#e0a43a;color:#fff">■</span> RTT pris (${uTxt})</span></div>
       <div class="tw" style="margin-top:10px"><table>
-        <tr><th>Mois</th><th class="n">CP pris</th><th class="n">RTT pris</th><th class="n">Solde CP N-1</th><th class="n">Solde CP N</th><th class="n">Solde RTT</th><th></th></tr>
+        <tr><th>Mois</th><th class="n">CP pris</th><th class="n">RTT pris (${uTxt})</th><th class="n">Solde CP N-1</th><th class="n">Solde CP N</th><th class="n">Solde RTT (${uTxt})</th><th></th></tr>
         ${rows.map(x=>`<tr class="${x.bad?'check':''}"><td>${MONTHS[x.p.month-1]}${x.bad?' <span class="tag w">à vérifier</span>':''}${x.gap?' <span class="muted">(depuis la fiche précédente)</span>':''}</td>
           <td class="n">${jours(x.cp)}</td><td class="n">${jours(x.rtt)}</td>
           <td class="n">${jours(x.p.leave.cpN1?.solde)}</td><td class="n">${jours(x.p.leave.cpN?.solde)}</td><td class="n">${jours(x.p.leave.rtt?.solde)}</td>
@@ -852,7 +866,7 @@ function editPayslip(id){
       ${f('heuresSup','Heures sup. exonérées','Si indiquées sur la fiche')}
       ${f('cumulNetImposable','Cumul net imposable','Utile sur la fiche de décembre')}
     </div>
-    <h2 style="margin-top:18px">Congés payés et RTT <span class="muted">(en jours)</span></h2>
+    <h2 style="margin-top:18px">Congés payés et RTT <span class="muted">(CP en jours ; RTT en jours ou en heures, comme sur la fiche)</span></h2>
     <div class="tw"><table><tr><th></th>${LEAVE_FIELDS.map(([,l])=>`<th class="n">${l}</th>`).join('')}</tr>
       ${LEAVE_KEYS.map(([k,l,h])=>`<tr><td>${l}${h?`<div class="muted">${h}</div>`:''}</td>${LEAVE_FIELDS.map(([f])=>`<td><input id="l_${k}_${f}" inputmode="decimal" value="${esc(String(p.leave?.[k]?.[f] ?? '').replace('.', ','))}" placeholder="—"></td>`).join('')}</tr>`).join('')}
     </table></div>
@@ -1190,7 +1204,8 @@ async function mergeData(r){
   }
   db.payslips = [...map.values()]; db.deleted = del;
   // Réglages par année et barèmes : le plus récent gagne
-  for(const k of ['years','params']) for(const [y,v] of Object.entries(r[k]||{})){
+  for(const k of ['years','params','rttUnit']) for(const [y,v] of Object.entries(r[k]||{})){
+    db[k] ||= {};
     const l = db[k][y];
     if(!l || (v._t||0) > (l._t||0)){ db[k][y] = v; res.settings++; }
   }
