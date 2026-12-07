@@ -459,6 +459,60 @@ async function importFiles(files){
   else { tab='slips'; render(); alert(`${added.length} fiches importées. Les lignes surlignées sont à vérifier (cliquez sur « Modifier »).`); }
 }
 
+/* ---------- Relecture de tous les PDF d'une année (après une amélioration de la lecture) ---------- */
+let rereadStop = false;
+const AUTO_NOTES = /Lu par OCR \(PDF scanné\) : vérifier chaque montant\.|Mois déduit du nom du fichier\.|Calculé : [^.]*\./g;
+async function rereadAll(){
+  if(!window.pdfjsLib) return alert("Le lecteur PDF n'a pas pu se charger.");
+  const withPdf = slipsOf(year).filter(p=>p.pdfId);
+  if(!withPdf.length) return alert(`Aucune fiche de ${year} n'a de PDF enregistré sur cet appareil.`);
+  const pending = withPdf.filter(p=>p.toCheck), done = withPdf.filter(p=>!p.toCheck);
+  if(!confirm(`Relire les PDF des fiches ${year} avec la lecture la plus récente ?\n\n`
+    + `${pending.length} fiche(s) « à vérifier » seront mises à jour (montants, période, employeur).\n`
+    + `Un montant non trouvé garde sa valeur actuelle. Comptez quelques secondes par fiche (plus pour les scans).`)) return;
+  let list = pending;
+  if(done.length && confirm(`Relire aussi les ${done.length} fiche(s) déjà validée(s) ?\n\nAttention : vos corrections manuelles sur ces fiches seraient remplacées par la lecture automatique.\n(Annuler = ne pas y toucher)`)) list = withPdf;
+  if(!list.length) return;
+  rereadStop = false;
+  const employers = db.payslips.map(x=>x.employer);
+  let changed = 0, missing = 0, failed = 0, n = 0;
+  const msg = (p, extra='') => `Relecture ${n}/${list.length} : <b>${MONTHS[p.month-1]} ${p.year}</b> ${esc(p.employer||'')}${extra}`
+    + `<div style="margin-top:10px"><button class="btn sec sm" onclick="rereadStop=true;this.textContent='Arrêt après cette fiche…'">Arrêter</button></div>`;
+  for(const p of list){
+    if(rereadStop) break;
+    n++;
+    showBusy(msg(p));
+    try{
+      const blob = await pdfGet(p.pdfId);
+      if(!blob){ missing++; continue; }
+      const ex = await extractLines(blob, (i,k,pr)=>setBusy(msg(p, `<br>scan page ${i}/${k} — ${Math.round((pr||0)*100)} %`)));
+      const r = parsePayslip(ex.lines, {ocr: ex.ocr, employers});
+      const before = JSON.stringify(p);
+      for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable']) if(r[k] != null) p[k] = r[k];
+      const mf = !r.month && monthFromName(p.fileName || '');
+      if(r.month) p.month = r.month; else if(mf) p.month = mf;
+      if(r.year) p.year = r.year;
+      if(r.employer) p.employer = r.employer;
+      const decl = detectDeclarant(ex.lines);
+      if(decl){ p.declarant = decl; p.declAuto = true; }
+      // Notes : on remplace les mentions automatiques, on garde ce que vous avez écrit
+      const auto = [];
+      if(ex.ocr) auto.push('Lu par OCR (PDF scanné) : vérifier chaque montant.');
+      if(mf) auto.push('Mois déduit du nom du fichier.');
+      if(r.derived.length) auto.push('Calculé : ' + r.derived.join(', ') + '.');
+      p.notes = [(p.notes||'').replace(AUTO_NOTES, '').replace(/\s+/g,' ').trim(), ...auto].filter(Boolean).join(' ');
+      if(JSON.stringify(p) !== before){ p.toCheck = true; p.updatedAt = now(); changed++; }
+      saveLocal();   // enregistré au fur et à mesure : rien n'est perdu si on arrête
+    }catch(e){ console.error(e); failed++; }
+  }
+  hideBusy();
+  save(); render();
+  alert(`${n} fiche(s) relue(s)${rereadStop ? ' (arrêt demandé)' : ''} : ${changed} mise(s) à jour.`
+    + (missing ? `\n${missing} PDF introuvable(s) sur cet appareil.` : '')
+    + (failed ? `\n${failed} lecture(s) en erreur.` : '')
+    + (changed ? `\n\nLes fiches modifiées sont surlignées « à vérifier » : comparez avec le PDF puis validez.` : ''));
+}
+
 /* ---------- Reconnaissance du déclarant d'après le nom imprimé sur la fiche ---------- */
 const isDefaultName = n => !n || /^D[ée]clarant \d$/i.test(n.trim());
 // Vrai si a et b diffèrent d'au plus une lettre (tolère une petite erreur d'OCR)
@@ -622,6 +676,8 @@ function renderSlips(){
       <label class="btn sec" style="margin:0;color:var(--ink)">📄 Importer des PDF<input type="file" accept="application/pdf" multiple hidden onchange="importFiles(this.files)"></label>
       <button class="btn sec" onclick="startScan()">📷 Photographier</button>
       <button class="btn" onclick="editPayslip()">+ Saisie manuelle</button></div>
+    ${s.some(p=>p.pdfId) ? `<div class="row" style="margin-top:10px"><button class="btn sec" onclick="rereadAll()">🔄 Relire tous les PDF ${year}</button>
+      <span class="muted">Met à jour les montants des fiches avec la lecture automatique la plus récente.</span></div>` : ''}
     <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…), « 📷 Photographier » pour une fiche papier, ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
   </div>
   <div class="card">${s.length? `<div class="tw"><table>
