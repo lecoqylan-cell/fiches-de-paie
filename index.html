@@ -125,7 +125,8 @@ let db = load();
 let tab = 'dash';
 let year = pickDefaultYear();
 // Filtre déclarant : 'all' (tous) ou '1' / '2' ; mémorisé sur l'appareil
-let who = localStorage.getItem('fdp-who') || 'all';
+let who = 'all'; // filtre déclarant : revient sur « Tous » à chaque ouverture
+localStorage.removeItem('fdp-who'); // nettoie l'ancien choix mémorisé
 
 function load(){
   try{ const d = JSON.parse(localStorage.getItem(LS_KEY)); if(d) return Object.assign(blank(), d); }catch(e){}
@@ -749,7 +750,7 @@ function render(){
   renderSyncLast();
 }
 $('#yearSel').onchange = e => { year = +e.target.value; render(); };
-$('#whoSel').onchange = e => { who = e.target.value; localStorage.setItem('fdp-who', who); render(); };
+$('#whoSel').onchange = e => { who = e.target.value; render(); };
 const byWho = p => who === 'all' || p.declarant === who;
 // Fiches d'une année ; filtrées sur le déclarant choisi, sauf allPeople (calcul de l'impôt du foyer)
 const slipsOf = (y, allPeople=false) => db.payslips.filter(p=>p.year==y && (allPeople || byWho(p))).sort((a,b)=>a.month-b.month || (a.employer||'').localeCompare(b.employer||''));
