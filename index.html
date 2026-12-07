@@ -335,7 +335,7 @@ function findAmount(lines, res, {exclude, pick='first', strict=false}={}){
 const MONTH_NAMES = ['JANVIER','FEVRIER','MARS','AVRIL','MAI','JUIN','JUILLET','AOUT','SEPTEMBRE','OCTOBRE','NOVEMBRE','DECEMBRE'];
 const round2 = v => Math.round(v * 100) / 100;
 // Analyse le texte d'une fiche. employers : employeurs déjà connus (fiches précédentes), reconnus en priorité.
-function parsePayslip(lines, {ocr=false, employers=[]}={}){
+function parsePayslip(lines, {ocr=false, employers=[], siretMap={}}={}){
   const all = norm(lines.join('\n'));
   const r = {derived:[]}, strict = ocr;
   const cumuls = /CUMUL|ABATTEMENT|TRANCHE|PLAFOND/;   // encadré des cumuls annuels : à ignorer
@@ -413,8 +413,14 @@ function parsePayslip(lines, {ocr=false, employers=[]}={}){
   const allW = words(all), allC = allW.replace(/ /g, '');
   const hit = e => { const w = words(e), c = w.replace(/ /g, '');
     return c.length >= 3 && (allW.includes(w) || (c.length >= 6 && allC.includes(c))); };   // « SASDUPONTBTP » lu sans espaces
-  const known = [...new Set(employers.filter(Boolean))].filter(hit).sort((a,b)=>b.length-a.length)[0];
+  // N° SIRET de l'entreprise (14 chiffres) : reconnaît l'employeur même si son nom est illisible sur le scan
+  const sm = all.replace(/[ .]/g, '').match(/SIRET\W{0,3}(\d{14})/);
+  if(sm) r.siret = sm[1];
+  // Parmi les employeurs connus présents sur la fiche, le plus fréquent dans vos fiches (évite un nom mal lu une fois)
+  const freq = {}; for(const e of employers) if(e) freq[e] = (freq[e]||0) + 1;
+  const known = Object.keys(freq).filter(hit).sort((a,b)=>freq[b]-freq[a] || b.length-a.length)[0];
   if(known) r.employer = known;
+  else if(r.siret && siretMap[r.siret]) r.employer = siretMap[r.siret];
   else {
     const head = lines.slice(0, 10).find(l=>/BULLETIN/i.test(norm(l)));
     const before = head ? head.slice(0, norm(head).indexOf('BULLETIN')).replace(/[^\p{L}\p{N}&' .-]/gu, ' ').replace(/\s+/g,' ').trim() : '';
@@ -474,6 +480,19 @@ function monthFromName(name){
   return m && +m[1] >= 1 && +m[1] <= 12 ? +m[1] : null;
 }
 
+// Indices pour reconnaître l'employeur : noms déjà saisis, et nom le plus fréquent pour chaque n° SIRET
+function employerHints(){
+  const cnt = {}, siretMap = {};
+  for(const p of db.payslips) if(p.siret && p.employer){ const k = p.siret + '|' + p.employer; cnt[k] = (cnt[k]||0) + 1; }
+  for(const [k, n] of Object.entries(cnt)){ const [s, e] = k.split('|'); if(!siretMap[s] || n > cnt[s + '|' + siretMap[s]]) siretMap[s] = e; }
+  return {employers: db.payslips.map(x=>x.employer), siretMap};
+}
+// Employeur de la même personne sur le mois le plus proche (quand le nom est illisible sur la fiche)
+function neighborEmployer(p){
+  const t = p.year*12 + p.month, at = x => x.year*12 + x.month;
+  return db.payslips.filter(x=>x !== p && x.id !== p.id && x.declarant === p.declarant && x.employer)
+    .sort((a,b)=>Math.abs(at(a) - t) - Math.abs(at(b) - t) || at(a) - at(b))[0]?.employer || '';
+}
 async function importFiles(files){
   files = [...files].filter(f=>/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name));
   if(!files.length) return;
@@ -483,7 +502,7 @@ async function importFiles(files){
     let r = {}, ocr = false, decl = null;
     try{
       const ex = await extractLines(f, (i,n,p)=>{ if(!$('#busyMsg')) showBusy(ocrMsg(f.name,i,n,p)); else setBusy(ocrMsg(f.name,i,n,p)); });
-      ocr = ex.ocr; r = parsePayslip(ex.lines, {ocr, employers: db.payslips.map(x=>x.employer)}); decl = detectDeclarant(ex.lines);
+      ocr = ex.ocr; r = parsePayslip(ex.lines, {ocr, ...employerHints()}); decl = detectDeclarant(ex.lines);
     }catch(e){ console.error(e); }
     hideBusy();
     const declarant = decl || '1';
@@ -496,7 +515,8 @@ async function importFiles(files){
     if(!r.month){ r.month = monthFromName(f.name); if(r.month) notes.push('Mois déduit du nom du fichier.'); }
     if(!r.year && mine.length){ r.year = Math.max(...mine.map(x=>+x.year||0)) || null; }
     if(r.derived?.length) notes.push('Calculé : ' + r.derived.join(', ') + '.');
-    const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant, declAuto: !!decl,
+    const near = neighborEmployer({declarant, year:r.year||year, month:r.month||1});
+    const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||near||lastEmp, siret:r.siret||'', declarant, declAuto: !!decl,
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
       netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', leave: r.leave || {}, notes: notes.join(' '), fileName:f.name,
       toCheck:true, pdfId:uid(), updatedAt:now() };
@@ -523,7 +543,6 @@ async function rereadAll(){
   if(done.length && confirm(`Relire aussi les ${done.length} fiche(s) déjà validée(s) ?\n\nAttention : vos corrections manuelles sur ces fiches seraient remplacées par la lecture automatique.\n(Annuler = ne pas y toucher)`)) list = withPdf;
   if(!list.length) return;
   rereadStop = false;
-  const employers = db.payslips.map(x=>x.employer);
   let changed = 0, missing = 0, failed = 0, n = 0;
   const msg = (p, extra='') => `Relecture ${n}/${list.length} : <b>${MONTHS[p.month-1]} ${p.year}</b> ${esc(p.employer||'')}${extra}`
     + `<div style="margin-top:10px"><button class="btn sec sm" onclick="rereadStop=true;this.textContent='Arrêt après cette fiche…'">Arrêter</button></div>`;
@@ -535,13 +554,14 @@ async function rereadAll(){
       const blob = await pdfGet(p.pdfId);
       if(!blob){ missing++; continue; }
       const ex = await extractLines(blob, (i,k,pr)=>setBusy(msg(p, `<br>scan page ${i}/${k} — ${Math.round((pr||0)*100)} %`)));
-      const r = parsePayslip(ex.lines, {ocr: ex.ocr, employers});
+      const r = parsePayslip(ex.lines, {ocr: ex.ocr, ...employerHints()});   // indices recalculés : profite des fiches déjà relues
       const before = JSON.stringify(p);
       for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable']) if(r[k] != null) p[k] = r[k];
       const mf = !r.month && monthFromName(p.fileName || '');
       if(r.month) p.month = r.month; else if(mf) p.month = mf;
       if(r.year) p.year = r.year;
-      if(r.employer) p.employer = r.employer;
+      if(r.siret) p.siret = r.siret;
+      if(r.employer) p.employer = r.employer; else if(!p.employer) p.employer = neighborEmployer(p);
       if(r.leave && Object.keys(r.leave).length) p.leave = {...(p.leave||{}), ...r.leave};
       const decl = detectDeclarant(ex.lines);
       if(decl){ p.declarant = decl; p.declAuto = true; }
@@ -899,7 +919,7 @@ async function rereadPdf(pdfId){
   try{ ex = await extractLines(blob, (i,n,p)=>{ if(!$('#busyMsg')) showBusy(ocrMsg('la fiche',i,n,p)); else setBusy(ocrMsg('la fiche',i,n,p)); }); }
   catch(e){ hideBusy(); console.error(e); return alert('Lecture impossible : ' + e.message); }
   hideBusy();
-  const r = parsePayslip(ex.lines, {ocr: ex.ocr, employers: db.payslips.map(x=>x.employer)}); let n = 0;
+  const r = parsePayslip(ex.lines, {ocr: ex.ocr, ...employerHints()}); let n = 0;
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable'])
     if(r[k] != null){ $('#f_'+k).value = String(r[k]).replace('.', ','); n++; }
   for(const [k, c] of Object.entries(r.leave || {})) for(const [f] of LEAVE_FIELDS) if(c[f] != null) $(`#l_${k}_${f}`).value = String(c[f]).replace('.', ',');
