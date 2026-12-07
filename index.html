@@ -715,33 +715,44 @@ async function syncPermission(interactive){
   if(await h.queryPermission(o) === 'granted') return true;
   return interactive && (await h.requestPermission(o)) === 'granted';
 }
-// Nom lisible du PDF : « AAAA-MM - Employeur » (+ nom du déclarant 2), sans caractères interdits par Windows
+// Classement des PDF : un sous-dossier par année, fichiers nommés « Année-Mois-Personne.pdf »
+// ex. 2025/2025-03-Julie.pdf. Caractères interdits par Windows retirés.
+const cleanName = s => String(s).replace(/"/g, '').replace(/[\\/:*?<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 100);
 function pdfFileName(p){
-  let n = `${p.year}-${String(p.month).padStart(2,'0')} - ${p.employer || 'Employeur'}`;
-  if(p.declarant === '2') n += ` - ${db.names[2] || 'Déclarant 2'}`;
-  return n.replace(/"/g, '').replace(/[\\/:*?<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const person = db.names[p.declarant] || ('Déclarant ' + p.declarant);
+  return cleanName(`${p.year}-${String(p.month).padStart(2,'0')}-${person}`);
 }
-async function fileExists(dir, name){ try{ await dir.getFileHandle(name); return true; }catch(e){ return false; } }
-// Copie les PDF à la racine du dossier de synchro (seulement ceux qui manquent ou dont le nom a changé)
-async function writePdfFiles(dir){
-  const map = JSON.parse(localStorage.getItem(PDF_MAP) || '{}'), used = new Set(), oldNames = [];
+// Chemin « année/fichier » → dossier parent (créé si besoin) + nom du fichier
+async function resolvePath(dir, path, create){
+  const parts = path.split('/'), name = parts.pop();
+  for(const sub of parts) dir = await dir.getDirectoryHandle(sub, {create});
+  return {dir, name};
+}
+async function fileExists(dir, path){
+  try{ const r = await resolvePath(dir, path, false); await r.dir.getFileHandle(r.name); return true; }catch(e){ return false; }
+}
+// Copie les PDF dans le dossier de synchro (seulement ceux qui manquent ou dont le nom a changé)
+async function writePdfFiles(root){
+  const map = JSON.parse(localStorage.getItem(PDF_MAP) || '{}'), used = new Set(), oldPaths = [];
   let written = 0;
   const slips = db.payslips.filter(p=>p.pdfId).sort((a,b)=>a.year-b.year || a.month-b.month || String(a.id).localeCompare(String(b.id)));
   for(const p of slips){
-    const base = pdfFileName(p);
-    let name = base + '.pdf', k = 2;
-    while(used.has(name.toLowerCase())) name = `${base} (${k++}).pdf`;   // 2 fiches le même mois chez le même employeur
-    used.add(name.toLowerCase());
-    const exists = await fileExists(dir, name);
-    if(exists && (map[p.pdfId] === name || !map[p.pdfId])){ map[p.pdfId] = name; continue; }   // déjà présent
+    const base = `${p.year}/${pdfFileName(p)}`;
+    let path = base + '.pdf', k = 2;
+    while(used.has(path.toLowerCase())) path = `${base} (${k++}).pdf`;   // 2 fiches le même mois pour la même personne
+    used.add(path.toLowerCase());
+    const exists = await fileExists(root, path);
+    if(exists && (map[p.pdfId] === path || !map[p.pdfId])){ map[p.pdfId] = path; continue; }   // déjà présent
     const blob = await pdfGet(p.pdfId); if(!blob) continue;
+    const {dir, name} = await resolvePath(root, path, true);
     const w = await (await dir.getFileHandle(name, {create:true})).createWritable();
     await w.write(blob); await w.close(); written++;
-    if(map[p.pdfId] && map[p.pdfId] !== name) oldNames.push(map[p.pdfId]);   // fiche renommée (mois / employeur modifié)
-    map[p.pdfId] = name;
+    if(map[p.pdfId] && map[p.pdfId] !== path) oldPaths.push(map[p.pdfId]);   // fiche modifiée (mois, année ou personne)
+    map[p.pdfId] = path;
   }
   // Supprime l'ancienne copie d'une fiche renommée (uniquement un fichier créé par l'application)
-  for(const old of oldNames) if(!used.has(old.toLowerCase())) try{ await dir.removeEntry(old); }catch(e){}
+  for(const old of oldPaths) if(!used.has(old.toLowerCase()))
+    try{ const {dir, name} = await resolvePath(root, old, false); await dir.removeEntry(name); }catch(e){}
   localStorage.setItem(PDF_MAP, JSON.stringify(map));
   return written;
 }
@@ -794,14 +805,14 @@ async function iosSyncSave(){
 function syncCard(){
   const intro = `<p class="muted">Le PC et l'iPhone partagent un fichier <b>${SYNC_NAME}</b> rangé dans un dossier commun : votre <b>NAS</b> (recommandé), iCloud Drive ou OneDrive. Chaque appareil y fusionne ses données : les fiches ajoutées, modifiées ou supprimées d'un côté se retrouvent de l'autre. Avec un NAS, rien ne sort de chez vous.</p>`;
   const pc = syncDir
-    ? `<p>Dossier synchronisé : <b>${esc(syncDir.name)}</b> — le fichier ${SYNC_NAME} et une copie de chaque PDF (ex. « 2025-03 - Employeur.pdf ») y sont mis à jour automatiquement.</p>
+    ? `<p>Dossier synchronisé : <b>${esc(syncDir.name)}</b> — le fichier ${SYNC_NAME} y est mis à jour automatiquement, et chaque PDF est classé dans un dossier par année (ex. « 2025/2025-03-${esc(db.names[1])}.pdf »).</p>
        <div class="row"><button class="btn" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="pickSyncDir()">Changer de dossier</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
     : syncHandle
     ? `<p>Fichier synchronisé : <b>${esc(syncHandle.name)}</b> — mis à jour automatiquement.</p>
-       <div class="box info">📁 Nouveau : pour avoir aussi les PDF en vrais fichiers à côté du JSON, choisissez le <b>dossier</b> qui contient ${SYNC_NAME}.</div>
+       <div class="box info">📁 Nouveau : pour avoir aussi les PDF classés par année à côté du JSON, choisissez le <b>dossier</b> qui contient ${SYNC_NAME}.</div>
        <div class="row"><button class="btn" onclick="pickSyncDir()">📁 Choisir le dossier</button><button class="btn sec" onclick="syncNow(true)">🔄 Synchroniser maintenant</button><button class="btn sec" onclick="forgetSync()">Arrêter</button></div>`
     : `<div class="row"><button class="btn" onclick="pickSyncDir()">📁 Choisir le dossier de synchro</button></div>
-       <p class="muted">Choisissez un dossier sur le <b>NAS</b>, via un lecteur réseau (Explorateur → clic droit sur « Ce PC » → « Connecter un lecteur réseau » → <code>\\\\IP-du-NAS\\partage</code>), ou dans iCloud Drive. Le fichier ${SYNC_NAME} y est créé (ou repris si l'iPhone l'a déjà créé), et chaque PDF y est copié.</p>`;
+       <p class="muted">Choisissez un dossier sur le <b>NAS</b>, via un lecteur réseau (Explorateur → clic droit sur « Ce PC » → « Connecter un lecteur réseau » → <code>\\\\IP-du-NAS\\partage</code>), ou dans iCloud Drive. Le fichier ${SYNC_NAME} y est créé (ou repris si l'iPhone l'a déjà créé), et chaque PDF y est classé dans un dossier par année (« Année-Mois-Personne.pdf »).</p>`;
   const ios = `<div class="row">
       <label class="btn ${iosMerged?'sec':''}" style="margin:0;${iosMerged?'color:var(--ink)':''}">① Ouvrir le fichier de synchro<input type="file" accept=".json,application/json" hidden onchange="iosSyncOpen(this.files[0])"></label>
       <button class="btn ${iosMerged?'':'sec'}" onclick="iosSyncSave()">② Enregistrer le fichier synchronisé</button></div>
