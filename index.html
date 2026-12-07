@@ -90,6 +90,7 @@
 </header>
 <main id="app"></main>
 <div id="modalRoot"></div>
+<div id="busyRoot"></div>
 
 <script>
 /* ===================== Données & stockage (100 % local) ===================== */
@@ -192,37 +193,117 @@ async function pdfLines(file){
   }
   return out;
 }
+/* ---------- OCR : lecture des PDF scannés (images sans texte), 100 % hors ligne ---------- */
+// Moteur Tesseract.js + modèle français stockés dans lib/tesseract/ : rien n'est envoyé sur internet.
+let ocrWorker = null, ocrOnProg = null;   // ocrOnProg : progression de la page en cours
+const simdOk = () => { try{ return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11])); }catch(e){ return false; } };
+const loadScript = src => new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=src; s.onload=res; s.onerror=()=>rej(new Error('chargement de '+src)); document.head.appendChild(s); });
+async function getOcr(){
+  if(ocrWorker) return ocrWorker;
+  if(!window.Tesseract) await loadScript('lib/tesseract/tesseract.min.js');
+  const base = new URL('lib/tesseract/', location.href).href;
+  ocrWorker = await Tesseract.createWorker('fra', 1 /* moteur LSTM */, {
+    workerPath: base + 'worker.min.js',
+    corePath: base + (simdOk() ? 'tesseract-core-simd-lstm.wasm.js' : 'tesseract-core-lstm.wasm.js'),
+    langPath: base.replace(/\/$/, ''), gzip: true,
+    logger: m => ocrOnProg && m.status === 'recognizing text' && ocrOnProg(m.progress)
+  });
+  // PSM 6 = bloc de texte uniforme : garde chaque ligne du tableau (libellé … montants) ensemble
+  await ocrWorker.setParameters({ preserve_interword_spaces: '1', tessedit_pageseg_mode: '6' });
+  return ocrWorker;
+}
+// OCR de chaque page du PDF (rendue en grande image, niveaux de gris : meilleurs résultats sur les photos)
+async function ocrPdfLines(file, onProg){
+  const pdf = await pdfjsLib.getDocument({data: new Uint8Array(await file.arrayBuffer())}).promise;
+  let curPage = 1;
+  ocrOnProg = p => onProg && onProg(curPage, pdf.numPages, p);
+  onProg && onProg(1, pdf.numPages, 0);   // affiche l'attente pendant le chargement du moteur
+  const worker = await getOcr();
+  const out = [];
+  for(let i=1;i<=pdf.numPages;i++){
+    curPage = i; onProg && onProg(i, pdf.numPages, 0);
+    const page = await pdf.getPage(i), v1 = page.getViewport({scale:1});
+    const vp = page.getViewport({scale: Math.min(8, 3400 / v1.width)});   // ≈ 3400 px de large (testé sur photos de fiches)
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const ctx = c.getContext('2d', {willReadFrequently:true});
+    await page.render({canvasContext: ctx, viewport: vp}).promise;
+    const img = ctx.getImageData(0, 0, c.width, c.height), a = img.data;   // conversion en niveaux de gris
+    for(let k=0;k<a.length;k+=4){ const g = 0.299*a[k] + 0.587*a[k+1] + 0.114*a[k+2]; a[k]=a[k+1]=a[k+2]=g; }
+    ctx.putImageData(img, 0, 0);
+    // Lignes de Tesseract (elles suivent l'inclinaison d'une photo, contrairement à un regroupement par hauteur)
+    const {data} = await worker.recognize(c);
+    out.push(...data.text.split('\n').map(l=>l.replace(/\s+/g,' ').trim()).filter(Boolean));
+  }
+  return out;
+}
+// Lignes de texte d'un PDF : texte direct si possible, sinon OCR (PDF scanné)
+async function extractLines(file, onProg){
+  const lines = await pdfLines(file);
+  if(lines.join('').replace(/\s/g,'').length >= 40) return {lines, ocr:false};
+  return {lines: await ocrPdfLines(file, onProg), ocr:true};
+}
+// Fenêtre d'attente pendant l'OCR
+function showBusy(msg){ $('#busyRoot').innerHTML = `<div class="modal" style="z-index:20;align-items:center"><div class="card" style="max-width:420px;text-align:center"><div style="font-size:30px">🔍</div><div id="busyMsg">${msg}</div><div class="muted" style="margin-top:6px">Lecture faite sur l'appareil, rien n'est envoyé en ligne.</div></div></div>`; }
+function setBusy(msg){ const e = $('#busyMsg'); if(e) e.innerHTML = msg; }
+function hideBusy(){ $('#busyRoot').innerHTML = ''; }
+const ocrMsg = (name, i, n, p) => `Lecture du scan <b>${esc(name)}</b><br>page ${i}/${n} — ${Math.round((p||0)*100)} %`;
+
 const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase();
 const AMT = /(?<![\d,.])-?\d{1,3}(?:[ .  ]\d{3})+,\d{2}(?!\d)|(?<![\d,.])-?\d+[,.]\d{2}(?!\d)/g;
 function amounts(s){ return (s.match(AMT)||[]).map(a=>{
   a = a.includes(',') ? a.replace(/[ .  ]/g,'').replace(',','.') : a.replace(/[\s  ]/g,'');
   return parseFloat(a); }); }
-function findAmount(lines, re, {exclude, pick='first'}={}){
-  for(const l of lines){
+// Montants d'une fin de ligne, avec leur position. Ignore les taux (« 4,40 % ») et, s'il existe des montants
+// à virgule (format français), les nombres à point (« 7.40 ») qui viennent souvent d'un tableau voisin.
+// strict (scans) : montants à virgule, ou à point s'ils ont au moins 3 chiffres avant (« 2130.25 » oui, « 7.40 » non).
+function amountsPos(s, strict){
+  const out = [];
+  for(const m of s.matchAll(AMT)){
+    const after = s.slice(m.index + m[0].length);
+    if(/^\s*%/.test(after)) continue;
+    out.push({v: amounts(m[0])[0], i: m.index, comma: m[0].includes(','), big: /\d{3}[.,]\d{2}$/.test(m[0].replace(/[\s  ]/g,''))});
+  }
+  if(strict) return out.filter(x=>x.comma || x.big);
+  return out.some(x=>x.comma) ? out.filter(x=>x.comma) : out;
+}
+// Cherche un montant après un libellé. res : un motif ou une liste de motifs (du plus fiable au moins fiable).
+// pick : 'first', 'last' ou 'afterRate' (montant qui suit le taux, ex. prélèvement à la source).
+function findAmount(lines, res, {exclude, pick='first', strict=false}={}){
+  for(const re of [].concat(res)) for(const l of lines){
     const n = norm(l), m = n.match(re);
     if(!m || (exclude && exclude.test(n))) continue;
-    const a = amounts(n.slice(m.index + m[0].length));
-    if(a.length) return pick==='last' ? a[a.length-1] : a[0];
+    const rest = n.slice(m.index + m[0].length), a = amountsPos(rest, strict);
+    if(!a.length) continue;
+    if(pick==='afterRate'){ const p = rest.indexOf('%'); const b = p>=0 ? a.find(x=>x.i>p) : null; return (b || a[a.length-1]).v; }
+    return pick==='last' ? a[a.length-1].v : a[0].v;
   }
   return null;
 }
-function parsePayslip(lines){
+function parsePayslip(lines, {ocr=false}={}){
   const all = norm(lines.join('\n'));
-  const r = {};
-  r.brut = findAmount(lines, /SALAIRE BRUT|TOTAL BRUT|BRUT TOTAL|^BRUT\b/, {exclude:/CUMUL|ABATTEMENT/});
-  r.netImposable = findAmount(lines, /NET IMPOSABLE|NET FISCAL|MONTANT NET IMPOSABLE/, {exclude:/CUMUL/});
-  r.netAvantImpot = findAmount(lines, /NET A PAYER AVANT IMPOT|NET AVANT IMPOT/);
-  r.pas = findAmount(lines, /IMPOT SUR LE REVENU PRELEVE A LA SOURCE|PRELEVEMENT A LA SOURCE|IMPOT SUR LE REVENU|\bPAS\b/, {exclude:/AVANT|NET IMPOSABLE/, pick:'last'});
-  r.netPaye = findAmount(lines, /NET PAYE|NET A PAYER|NET VERSE/, {exclude:/AVANT/});
-  r.cumulNetImposable = findAmount(lines, /CUMUL(?:S)? (?:DU )?NET IMPOSABLE|NET IMPOSABLE CUMUL/);
-  // Période
-  let m = all.match(/DU\s*(\d{2})[\/.](\d{2})[\/.](\d{4})\s*AU/);
+  const r = {}, strict = ocr;
+  const cumuls = /CUMUL|ABATTEMENT|TRANCHE|PLAFOND/;   // encadré des cumuls annuels : à ignorer
+  r.brut = findAmount(lines, [/SALAIRE BRUT|BRUT FISCAL|TOTAL BRUT|BRUT TOTAL|BRUT SOCIAL/, /^\W*BRUT\b/], {exclude:cumuls, strict});
+  r.netImposable = findAmount(lines, /NET IMPOSABLE|NET FISCAL|MONTANT NET IMPOSABLE/, {exclude:cumuls, strict});
+  r.netAvantImpot = findAmount(lines, /NET A PAYER AVANT IMPOT|NET AVANT IMPOT/, {strict});
+  r.pas = findAmount(lines, [/PRELEVE A LA SOURCE|PRELEVEMENT A LA SOURCE/, /IMPOT SUR LE REVENU/, /\bPAS\b/],
+                     {exclude:/CUMUL|AVANT|CSG|CRDS|NET IMPOSABLE/, pick:'afterRate', strict});
+  r.netPaye = findAmount(lines, /NET A PAYER|NET PAYE|NET VERSE/, {exclude:/AVANT/, strict});
+  r.cumulNetImposable = findAmount(lines, /CUMUL(?:S)? (?:DU )?NET IMPOSABLE|NET IMPOSABLE CUMUL/, {strict});
+  // Contrôles de cohérence (surtout utiles après OCR) : on préfère un champ vide à un montant faux
+  const ref = r.netImposable || r.brut;
+  if(r.pas != null && ref && r.pas >= ref * 0.45) r.pas = null;                          // a pris la base, pas l'impôt
+  if(r.brut != null && r.netImposable && r.brut < r.netImposable * 0.9) r.brut = null;    // brut forcément ≥ net
+  for(const k of ['netPaye','netAvantImpot']) if(r[k] != null && r.brut && r[k] > r.brut * 1.05) r[k] = null;
+  // Période (« du 01/03/2023 au … », aussi avec des tirets)
+  let m = all.match(/DU\s*(\d{2})[\/.\-](\d{2})[\/.\-](\d{4})\s*AU/);
   if(m){ r.month=+m[2]; r.year=+m[3]; }
   else if((m = all.match(/(JANVIER|FEVRIER|MARS|AVRIL|MAI|JUIN|JUILLET|AOUT|SEPTEMBRE|OCTOBRE|NOVEMBRE|DECEMBRE)\s+(\d{4})/))){
     r.month = ['JANVIER','FEVRIER','MARS','AVRIL','MAI','JUIN','JUILLET','AOUT','SEPTEMBRE','OCTOBRE','NOVEMBRE','DECEMBRE'].indexOf(m[1])+1; r.year=+m[2];
-  } else if((m = all.match(/PERIODE[^\d]{0,20}(\d{2})[\/.](\d{4})/))){ r.month=+m[1]; r.year=+m[2]; }
-  // Employeur : ligne contenant une forme juridique, sinon rien
-  const emp = lines.find(l=>/\b(SAS|SASU|SARL|EURL|SA|SCOP|SNC|ASSOCIATION|SOCIETE)\b/i.test(l) && l.length<80);
+  } else if((m = all.match(/PERIODE[^\d]{0,20}(\d{2})[\/.\-](\d{4})/))){ r.month=+m[1]; r.year=+m[2]; }
+  // Employeur : ligne contenant une forme juridique en majuscules (évite « Sa » dans un mot), sinon rien.
+  // Pas sur un scan : l'OCR donne souvent un nom fantaisiste, on garde alors le dernier employeur saisi.
+  const emp = !ocr && lines.find(l=>/\b(SAS|SASU|SARL|EURL|SA|SCOP|SNC|ASSOCIATION|SOCIETE|Société|Association)\b/.test(l) && l.length<80);
   if(emp) r.employer = emp.replace(/\s{2,}/g,' ').trim();
   return r;
 }
@@ -233,12 +314,16 @@ async function importFiles(files){
   if(!window.pdfjsLib){ alert("Le lecteur PDF n'a pas pu se charger (connexion internet requise la première fois). Vous pouvez saisir les fiches manuellement."); return; }
   const added = [];
   for(const f of files){
-    let r = {};
-    try{ r = parsePayslip(await pdfLines(f)); }catch(e){ console.error(e); }
+    let r = {}, ocr = false;
+    try{
+      const ex = await extractLines(f, (i,n,p)=>{ if(!$('#busyMsg')) showBusy(ocrMsg(f.name,i,n,p)); else setBusy(ocrMsg(f.name,i,n,p)); });
+      ocr = ex.ocr; r = parsePayslip(ex.lines, {ocr});
+    }catch(e){ console.error(e); }
+    hideBusy();
     const lastEmp = db.payslips.at(-1)?.employer || '';
     const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant:'1',
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
-      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes:'', fileName:f.name,
+      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes: ocr ? 'Lu par OCR (PDF scanné) : vérifier chaque montant.' : '', fileName:f.name,
       toCheck:true, pdfId:uid(), updatedAt:now() };
     await pdfPut(p.pdfId, f);
     db.payslips.push(p); added.push(p);
@@ -344,6 +429,7 @@ function editPayslip(id){
   $('#modalRoot').innerHTML = `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
     <h2>${id?'Modifier':'Nouvelle'} fiche de paie ${p.fileName?`<span class="muted">— ${esc(p.fileName)}</span>`:''}</h2>
     ${p.toCheck?`<div class="box">Montants lus automatiquement : comparez-les avec la fiche${p.pdfId?` (<a href="#" onclick="openPdf('${p.pdfId}');return false">ouvrir le PDF</a>)`:''} avant de valider.</div>`:''}
+    ${p.pdfId?`<div class="row" style="margin-bottom:12px"><button class="btn sec sm" onclick="rereadPdf('${p.pdfId}')">🔍 Relire le PDF</button><span class="muted">Remplit les montants et la période à partir du PDF (OCR si c'est un scan).</span></div>`:''}
     <div class="grid">
       <div><label>Mois</label><select id="f_month">${MONTHS.map((m,i)=>`<option value="${i+1}" ${p.month==i+1?'selected':''}>${m}</option>`).join('')}</select></div>
       <div><label>Année</label><input id="f_year" type="number" value="${p.year}"></div>
@@ -365,6 +451,25 @@ function editPayslip(id){
   </div></div>`;
 }
 function closeModal(){ $('#modalRoot').innerHTML=''; }
+// Relit le PDF d'une fiche et remplit le formulaire ouvert (rien n'est enregistré avant « Valider »)
+async function rereadPdf(pdfId){
+  const blob = await pdfGet(pdfId);
+  if(!blob) return alert('PDF introuvable sur cet appareil.');
+  if(!window.pdfjsLib) return alert("Le lecteur PDF n'a pas pu se charger.");
+  let ex;
+  try{ ex = await extractLines(blob, (i,n,p)=>{ if(!$('#busyMsg')) showBusy(ocrMsg('la fiche',i,n,p)); else setBusy(ocrMsg('la fiche',i,n,p)); }); }
+  catch(e){ hideBusy(); console.error(e); return alert('Lecture impossible : ' + e.message); }
+  hideBusy();
+  const r = parsePayslip(ex.lines, {ocr: ex.ocr}); let n = 0;
+  for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable'])
+    if(r[k] != null){ $('#f_'+k).value = String(r[k]).replace('.', ','); n++; }
+  if(r.month) $('#f_month').value = r.month;
+  if(r.year) $('#f_year').value = r.year;
+  if(r.employer && !$('#f_employer').value) $('#f_employer').value = r.employer;
+  if(ex.ocr && !$('#f_notes').value) $('#f_notes').value = 'Lu par OCR (PDF scanné) : vérifier chaque montant.';
+  alert(n ? `${n} montant(s) lu(s)${ex.ocr ? ' par OCR' : ''}${r.month ? ' + la période' : ''}. Vérifiez-les avec le PDF, puis enregistrez.`
+          : "Aucun montant reconnu sur ce PDF : saisissez-les à la main.");
+}
 function savePayslip(id){
   const g = k => $('#f_'+k).value;
   const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false, updatedAt:now() };
