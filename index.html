@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Fiches de paie">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Mes fiches de paie &amp; impôts</title>
+<script src="lib/pdf.min.js"></script>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mut:#6b7380;--line:#e3e6eb;--acc:#2f5bd3;--ok:#1f8a4c;--warn:#b7791f;--bad:#c0392b}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0}
+  nav button{background:none;border:none;padding:8px 12px;border-radius:8px;font:inherit;color:var(--mut);cursor:pointer}
+  nav button.on{background:#e8eefc;color:var(--acc);font-weight:600}
+  main{max-width:1100px;margin:0 auto;padding:24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:18px}
+  .card h2{font-size:16px;margin:0 0 12px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .kpi .l{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.03em}
+  .kpi .v{font-size:22px;font-weight:650;margin-top:4px;font-variant-numeric:tabular-nums}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
+  th{font-size:12px;color:var(--mut);font-weight:600;text-transform:uppercase}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  tr.check td{background:#fff8e6}
+  .btn{background:var(--acc);color:#fff;border:none;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+  .btn.sec{background:#fff;color:var(--ink);border:1px solid var(--line)}
+  .btn.sm{padding:4px 9px;font-size:13px}
+  .btn.bad{background:var(--bad)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .sp{flex:1}
+  label{display:block;font-size:13px;color:var(--mut);margin-bottom:4px}
+  input,select,textarea{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;width:100%;background:#fff}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .muted{color:var(--mut);font-size:13px}
+  .tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:#eef0f3;color:var(--mut)}
+  .tag.w{background:#fff1d6;color:var(--warn)} .tag.ok{background:#e3f4ea;color:var(--ok)}
+  .box{padding:10px 12px;border-radius:8px;background:#fff8e6;color:#7a5a12;font-size:14px;margin:10px 0}
+  .box.info{background:#eaf0fd;color:#24438f}
+  .modal{position:fixed;inset:0;background:rgba(20,25,35,.45);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
+  .modal .card{width:100%;max-width:720px}
+  .big{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+  .case{font-family:ui-monospace,Menlo,monospace;background:#eef0f3;padding:2px 6px;border-radius:5px;font-weight:600}
+  svg text{font-size:11px;fill:var(--mut)}
+  .drop{border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--mut)}
+  .drop.over{border-color:var(--acc);background:#eef3ff}
+  .tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  header{padding-top:max(14px,env(safe-area-inset-top));padding-left:max(24px,env(safe-area-inset-left));padding-right:max(24px,env(safe-area-inset-right))}
+  main{padding-bottom:max(24px,env(safe-area-inset-bottom))}
+  input,select,textarea{font-size:16px} /* évite le zoom auto sur iPhone */
+  @media (max-width:700px){
+    header{gap:10px;padding-left:14px;padding-right:14px}
+    header h1{font-size:16px;width:100%}
+    nav{display:flex;width:100%;overflow-x:auto}
+    nav button{white-space:nowrap;padding:8px 10px}
+    main{padding:14px}
+    .card{padding:14px}
+    .kpis{grid-template-columns:1fr 1fr}
+    .kpi .v{font-size:18px}
+    .big{font-size:21px}
+    th,td{padding:7px 6px;font-size:14px}
+    .modal{padding:0}
+    .modal .card{border-radius:0;min-height:100%;margin:0;padding-top:max(14px,env(safe-area-inset-top))}
+    .hide-m{display:none}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>💼 Mes fiches de paie &amp; impôts</h1>
+  <nav id="nav"></nav>
+  <span class="sp"></span>
+  <label style="margin:0">Année des revenus
+    <select id="yearSel" style="width:auto;margin-left:6px"></select></label>
+</header>
+<main id="app"></main>
+<div id="modalRoot"></div>
+
+<script>
+/* ===================== Données & stockage (100 % local) ===================== */
+const LS_KEY = 'fdp-data-v1';
+const MONTHS = ['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
+
+// Paramètres fiscaux par année de REVENUS. Valeurs 2024 (déclaration 2025) — à vérifier/compléter
+// chaque année sur impots.gouv.fr. Les années absentes reprennent la dernière année connue.
+const DEFAULT_PARAMS = {
+  "2024": { tranches:[[11497,0.11],[29315,0.30],[83823,0.41],[180294,0.45]],
+            abatMin:504, abatMax:14426, plafondQF:1791,
+            decoteSeul:889, decoteCouple:1470, decoteTaux:0.4525, hsMax:7500 }
+};
+
+let db = load();
+let tab = 'dash';
+let year = pickDefaultYear();
+
+function load(){
+  try{ const d = JSON.parse(localStorage.getItem(LS_KEY)); if(d) return Object.assign(blank(), d); }catch(e){}
+  return blank();
+}
+function blank(){ return { payslips:[], years:{}, params:JSON.parse(JSON.stringify(DEFAULT_PARAMS)), names:{1:'Déclarant 1',2:'Déclarant 2'} }; }
+function save(){ localStorage.setItem(LS_KEY, JSON.stringify(db)); }
+function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
+function pickDefaultYear(){
+  const ys = [...new Set(db.payslips.map(p=>p.year))].sort();
+  return ys.length ? ys[ys.length-1] : new Date().getFullYear();
+}
+
+// IndexedDB pour conserver les PDF originaux
+const idb = new Promise((res,rej)=>{
+  const r = indexedDB.open('fdp-pdfs',1);
+  r.onupgradeneeded = ()=> r.result.createObjectStore('pdf');
+  r.onsuccess = ()=> res(r.result); r.onerror = ()=> rej(r.error);
+});
+async function pdfPut(id, blob){ const d=await idb; return new Promise((res,rej)=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').put(blob,id);t.oncomplete=res;t.onerror=()=>rej(t.error);}); }
+async function pdfGet(id){ const d=await idb; return new Promise((res,rej)=>{const q=d.transaction('pdf').objectStore('pdf').get(id);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);}); }
+async function pdfDel(id){ const d=await idb; return new Promise(res=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').delete(id);t.oncomplete=res;}); }
+async function pdfClear(){ const d=await idb; return new Promise(res=>{const t=d.transaction('pdf','readwrite');t.objectStore('pdf').clear();t.oncomplete=res;}); }
+
+/* ===================== Utilitaires ===================== */
+const eur = n => (Number(n)||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+const eur0 = n => (Number(n)||0).toLocaleString('fr-FR',{style:'currency',currency:'EUR',maximumFractionDigits:0});
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = v => { const n = parseFloat(String(v??'').replace(/[\s  ]/g,'').replace(',','.')); return isNaN(n)?0:n; };
+const sum = (arr,f) => arr.reduce((a,x)=>a+(Number(f(x))||0),0);
+const $ = s => document.querySelector(s);
+function paramsFor(y){
+  if(db.params[y]) return {p:db.params[y], exact:true};
+  const ks = Object.keys(db.params).map(Number).filter(k=>k<=y).sort((a,b)=>b-a);
+  const k = ks[0] ?? Math.max(...Object.keys(db.params).map(Number));
+  return {p:db.params[k], exact:false, from:k};
+}
+function yearCfg(y){
+  db.years[y] ??= { couple:false, parts:1, fraisReels:{1:0,2:0}, autres:0 };
+  return db.years[y];
+}
+
+/* ===================== Lecture des PDF ===================== */
+if(window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc='lib/pdf.worker.min.js';
+
+async function pdfLines(file){
+  const pdf = await pdfjsLib.getDocument({data: new Uint8Array(await file.arrayBuffer())}).promise;
+  const out = [];
+  for(let i=1;i<=pdf.numPages;i++){
+    const items = (await (await pdf.getPage(i)).getTextContent()).items;
+    const rows = {};
+    for(const it of items){ if(!it.str.trim()) continue;
+      const y = Math.round(it.transform[5]/3);   // regroupe par ligne (tolérance 3pt)
+      (rows[y] ??= []).push(it); }
+    Object.keys(rows).map(Number).sort((a,b)=>b-a).forEach(y=>{
+      out.push(rows[y].sort((a,b)=>a.transform[4]-b.transform[4]).map(t=>t.str).join(' ').replace(/\s+/g,' ').trim());
+    });
+  }
+  return out;
+}
+const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase();
+const AMT = /(?<![\d,.])-?\d{1,3}(?:[ .  ]\d{3})+,\d{2}(?!\d)|(?<![\d,.])-?\d+[,.]\d{2}(?!\d)/g;
+function amounts(s){ return (s.match(AMT)||[]).map(a=>{
+  a = a.includes(',') ? a.replace(/[ .  ]/g,'').replace(',','.') : a.replace(/[\s  ]/g,'');
+  return parseFloat(a); }); }
+function findAmount(lines, re, {exclude, pick='first'}={}){
+  for(const l of lines){
+    const n = norm(l), m = n.match(re);
+    if(!m || (exclude && exclude.test(n))) continue;
+    const a = amounts(n.slice(m.index + m[0].length));
+    if(a.length) return pick==='last' ? a[a.length-1] : a[0];
+  }
+  return null;
+}
+function parsePayslip(lines){
+  const all = norm(lines.join('\n'));
+  const r = {};
+  r.brut = findAmount(lines, /SALAIRE BRUT|TOTAL BRUT|BRUT TOTAL|^BRUT\b/, {exclude:/CUMUL|ABATTEMENT/});
+  r.netImposable = findAmount(lines, /NET IMPOSABLE|NET FISCAL|MONTANT NET IMPOSABLE/, {exclude:/CUMUL/});
+  r.netAvantImpot = findAmount(lines, /NET A PAYER AVANT IMPOT|NET AVANT IMPOT/);
+  r.pas = findAmount(lines, /IMPOT SUR LE REVENU PRELEVE A LA SOURCE|PRELEVEMENT A LA SOURCE|IMPOT SUR LE REVENU|\bPAS\b/, {exclude:/AVANT|NET IMPOSABLE/, pick:'last'});
+  r.netPaye = findAmount(lines, /NET PAYE|NET A PAYER|NET VERSE/, {exclude:/AVANT/});
+  r.cumulNetImposable = findAmount(lines, /CUMUL(?:S)? (?:DU )?NET IMPOSABLE|NET IMPOSABLE CUMUL/);
+  // Période
+  let m = all.match(/DU\s*(\d{2})[\/.](\d{2})[\/.](\d{4})\s*AU/);
+  if(m){ r.month=+m[2]; r.year=+m[3]; }
+  else if((m = all.match(/(JANVIER|FEVRIER|MARS|AVRIL|MAI|JUIN|JUILLET|AOUT|SEPTEMBRE|OCTOBRE|NOVEMBRE|DECEMBRE)\s+(\d{4})/))){
+    r.month = ['JANVIER','FEVRIER','MARS','AVRIL','MAI','JUIN','JUILLET','AOUT','SEPTEMBRE','OCTOBRE','NOVEMBRE','DECEMBRE'].indexOf(m[1])+1; r.year=+m[2];
+  } else if((m = all.match(/PERIODE[^\d]{0,20}(\d{2})[\/.](\d{4})/))){ r.month=+m[1]; r.year=+m[2]; }
+  // Employeur : ligne contenant une forme juridique, sinon rien
+  const emp = lines.find(l=>/\b(SAS|SASU|SARL|EURL|SA|SCOP|SNC|ASSOCIATION|SOCIETE)\b/i.test(l) && l.length<80);
+  if(emp) r.employer = emp.replace(/\s{2,}/g,' ').trim();
+  return r;
+}
+
+async function importFiles(files){
+  files = [...files].filter(f=>/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name));
+  if(!files.length) return;
+  if(!window.pdfjsLib){ alert("Le lecteur PDF n'a pas pu se charger (connexion internet requise la première fois). Vous pouvez saisir les fiches manuellement."); return; }
+  const added = [];
+  for(const f of files){
+    let r = {};
+    try{ r = parsePayslip(await pdfLines(f)); }catch(e){ console.error(e); }
+    const lastEmp = db.payslips.at(-1)?.employer || '';
+    const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant:'1',
+      brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
+      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes:'', fileName:f.name,
+      toCheck:true, pdfId:uid() };
+    await pdfPut(p.pdfId, f);
+    db.payslips.push(p); added.push(p);
+  }
+  save();
+  if(added.length===1){ year = added[0].year; render(); editPayslip(added[0].id); }
+  else { tab='slips'; render(); alert(`${added.length} fiches importées. Les lignes surlignées sont à vérifier (cliquez sur « Modifier »).`); }
+}
+
+/* ===================== Rendu ===================== */
+const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],['tax','Impôts'],['settings','Paramètres']];
+function render(){
+  $('#nav').innerHTML = TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
+  const ys = new Set(db.payslips.map(p=>p.year)); ys.add(year); ys.add(new Date().getFullYear());
+  $('#yearSel').innerHTML = [...ys].sort((a,b)=>b-a).map(y=>`<option ${y==year?'selected':''}>${y}</option>`).join('');
+  ({dash:renderDash, slips:renderSlips, tax:renderTax, settings:renderSettings})[tab]();
+}
+$('#yearSel').onchange = e => { year = +e.target.value; render(); };
+const slipsOf = y => db.payslips.filter(p=>p.year==y).sort((a,b)=>a.month-b.month || a.employer.localeCompare(b.employer));
+
+function renderDash(){
+  const s = slipsOf(year);
+  const months = new Set(s.map(p=>p.month));
+  const missing = MONTHS.filter((_,i)=>!months.has(i+1));
+  const byM = MONTHS.map((_,i)=>s.filter(p=>p.month===i+1));
+  const max = Math.max(1,...byM.map(a=>sum(a,p=>p.brut)));
+  const W=760,H=200,bw=W/12;
+  const bars = byM.map((a,i)=>{
+    const b=sum(a,p=>p.brut), ni=sum(a,p=>p.netImposable), pas=sum(a,p=>p.pas);
+    const hb=b/max*(H-30), hn=ni/max*(H-30), hp=pas/max*(H-30);
+    return `<g><title>${MONTHS[i]} — brut ${eur(b)}, net imposable ${eur(ni)}, PAS ${eur(pas)}</title>
+      <rect x="${i*bw+8}" y="${H-20-hb}" width="${bw-16}" height="${hb}" fill="#dbe4fb" rx="3"/>
+      <rect x="${i*bw+14}" y="${H-20-hn}" width="${bw-28}" height="${hn}" fill="#2f5bd3" rx="3"/>
+      <rect x="${i*bw+14}" y="${H-20-hp}" width="${bw-28}" height="${hp}" fill="#e0a43a" rx="2"/>
+      <text x="${i*bw+bw/2}" y="${H-5}" text-anchor="middle">${MONTHS[i].slice(0,3)}</text></g>`;}).join('');
+  const emps = [...new Set(s.map(p=>p.employer||'—'))];
+  $('#app').innerHTML = `
+  <div class="kpis">
+    <div class="kpi"><div class="l">Salaire brut</div><div class="v">${eur0(sum(s,p=>p.brut))}</div></div>
+    <div class="kpi"><div class="l">Net imposable</div><div class="v">${eur0(sum(s,p=>p.netImposable))}</div></div>
+    <div class="kpi"><div class="l">Impôt prélevé (PAS)</div><div class="v">${eur0(sum(s,p=>p.pas))}</div></div>
+    <div class="kpi"><div class="l">Net versé</div><div class="v">${eur0(sum(s,p=>p.netPaye))}</div></div>
+    <div class="kpi"><div class="l">Fiches ${year}</div><div class="v">${s.length} <span class="muted">/ ${months.size} mois</span></div></div>
+  </div>
+  ${s.length && missing.length ? `<div class="box">Mois sans fiche en ${year} : <b>${missing.join(', ')}</b></div>`:''}
+  ${db.payslips.length && (!db.lastBackup || Date.now()-db.lastBackup > 30*864e5) ? `<div class="box">💾 Pensez à exporter une sauvegarde (Paramètres → « Exporter avec les PDF »).</div>`:''}
+  ${s.some(p=>p.toCheck) ? `<div class="box">${s.filter(p=>p.toCheck).length} fiche(s) importée(s) automatiquement restent à vérifier.</div>`:''}
+  <div class="card"><h2>Mois par mois — ${year}</h2>
+    ${s.length? `<svg viewBox="0 0 ${W} ${H}" width="100%">${bars}</svg>
+    <div class="row muted"><span><span class="tag" style="background:#dbe4fb">■</span> Brut</span><span><span class="tag" style="background:#2f5bd3;color:#fff">■</span> Net imposable</span><span><span class="tag" style="background:#e0a43a;color:#fff">■</span> Prélèvement à la source</span></div>`
+    : `<div class="drop" id="drop">Aucune fiche pour ${year}. Allez dans « Fiches de paie » pour importer vos PDF.</div>`}
+  </div>
+  ${emps.length && s.length ? `<div class="card"><h2>Par employeur</h2><div class="tw"><table>
+    <tr><th>Employeur</th><th class="n">Fiches</th><th class="n">Brut</th><th class="n">Net imposable</th><th class="n">PAS</th><th class="n">Net versé</th></tr>
+    ${emps.map(e=>{const a=s.filter(p=>(p.employer||'—')===e);return `<tr><td>${esc(e)}</td><td class="n">${a.length}</td><td class="n">${eur(sum(a,p=>p.brut))}</td><td class="n">${eur(sum(a,p=>p.netImposable))}</td><td class="n">${eur(sum(a,p=>p.pas))}</td><td class="n">${eur(sum(a,p=>p.netPaye))}</td></tr>`}).join('')}
+  </table></div></div>`:''}`;
+  bindDrop();
+}
+
+function renderSlips(){
+  const s = slipsOf(year);
+  $('#app').innerHTML = `
+  <div class="card">
+    <div class="row"><h2 style="margin:0">Fiches de paie ${year}</h2><span class="sp"></span>
+      <label class="btn sec" style="margin:0;color:var(--ink)">📄 Importer des PDF<input type="file" accept="application/pdf" multiple hidden onchange="importFiles(this.files)"></label>
+      <button class="btn" onclick="editPayslip()">+ Saisie manuelle</button></div>
+    <div class="drop" id="drop" style="margin-top:14px">Touchez « Importer des PDF » (depuis Fichiers, iCloud Drive, Mail…) ou glissez vos fiches ici — les montants sont lus automatiquement, à vérifier ensuite.</div>
+  </div>
+  <div class="card">${s.length? `<div class="tw"><table>
+    <tr><th>Mois</th><th>Employeur</th><th>Décl.</th><th class="n">Brut</th><th class="n">Net imposable</th><th class="n">PAS</th><th class="n">Net versé</th><th></th></tr>
+    ${s.map(p=>`<tr class="${p.toCheck?'check':''}">
+      <td>${MONTHS[p.month-1]} ${p.toCheck?'<span class="tag w">à vérifier</span>':''}</td>
+      <td>${esc(p.employer)}</td><td>${esc(db.names[p.declarant]||p.declarant)}</td>
+      <td class="n">${eur(p.brut)}</td><td class="n">${eur(p.netImposable)}</td><td class="n">${eur(p.pas)}</td><td class="n">${eur(p.netPaye)}</td>
+      <td class="n" style="white-space:nowrap">${p.pdfId?`<button class="btn sec sm" onclick="openPdf('${p.pdfId}')" title="${esc(p.fileName)}">PDF</button>`:''}
+        <button class="btn sec sm" onclick="editPayslip('${p.id}')">Modifier</button>
+        <button class="btn sec sm" onclick="delPayslip('${p.id}')">✕</button></td></tr>`).join('')}
+    <tr><th>Total</th><th></th><th></th><th class="n">${eur(sum(s,p=>p.brut))}</th><th class="n">${eur(sum(s,p=>p.netImposable))}</th><th class="n">${eur(sum(s,p=>p.pas))}</th><th class="n">${eur(sum(s,p=>p.netPaye))}</th><th></th></tr>
+  </table></div>` : `<p class="muted">Aucune fiche pour ${year}.</p>`}</div>`;
+  bindDrop();
+}
+
+function bindDrop(){
+  const d = $('#drop'); if(!d) return;
+  d.ondragover = e=>{e.preventDefault(); d.classList.add('over');};
+  d.ondragleave = ()=> d.classList.remove('over');
+  d.ondrop = e=>{e.preventDefault(); d.classList.remove('over'); importFiles(e.dataTransfer.files);};
+}
+async function openPdf(id){ const b = await pdfGet(id); if(!b) return alert('PDF introuvable dans ce navigateur.'); window.open(URL.createObjectURL(b),'_blank'); }
+async function delPayslip(id){
+  const p = db.payslips.find(x=>x.id===id);
+  if(!confirm(`Supprimer la fiche ${MONTHS[p.month-1]} ${p.year} (${p.employer}) ?`)) return;
+  if(p.pdfId) await pdfDel(p.pdfId);
+  db.payslips = db.payslips.filter(x=>x.id!==id); save(); render();
+}
+
+function editPayslip(id){
+  const p = id ? db.payslips.find(x=>x.id===id) : {year, month:new Date().getMonth()+1, employer:db.payslips.at(-1)?.employer||'', declarant:'1'};
+  const emps = [...new Set(db.payslips.map(x=>x.employer).filter(Boolean))];
+  const f = (k,l,hint='') => `<div><label>${l}</label><input id="f_${k}" inputmode="decimal" value="${esc(p[k]??'')}" placeholder="0,00">${hint?`<div class="muted">${hint}</div>`:''}</div>`;
+  $('#modalRoot').innerHTML = `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
+    <h2>${id?'Modifier':'Nouvelle'} fiche de paie ${p.fileName?`<span class="muted">— ${esc(p.fileName)}</span>`:''}</h2>
+    ${p.toCheck?`<div class="box">Montants lus automatiquement : comparez-les avec la fiche${p.pdfId?` (<a href="#" onclick="openPdf('${p.pdfId}');return false">ouvrir le PDF</a>)`:''} avant de valider.</div>`:''}
+    <div class="grid">
+      <div><label>Mois</label><select id="f_month">${MONTHS.map((m,i)=>`<option value="${i+1}" ${p.month==i+1?'selected':''}>${m}</option>`).join('')}</select></div>
+      <div><label>Année</label><input id="f_year" type="number" value="${p.year}"></div>
+      <div><label>Employeur</label><input id="f_employer" list="emps" value="${esc(p.employer)}"><datalist id="emps">${emps.map(e=>`<option value="${esc(e)}">`).join('')}</datalist></div>
+      <div><label>Déclarant</label><select id="f_declarant"><option value="1" ${p.declarant=='1'?'selected':''}>${esc(db.names[1])}</option><option value="2" ${p.declarant=='2'?'selected':''}>${esc(db.names[2])}</option></select></div>
+    </div><div class="grid" style="margin-top:12px">
+      ${f('brut','Salaire brut')}
+      ${f('netImposable','Net imposable','Montant déclaré aux impôts')}
+      ${f('netAvantImpot','Net à payer avant impôt')}
+      ${f('pas','Impôt prélevé à la source')}
+      ${f('netPaye','Net payé / versé')}
+      ${f('heuresSup','Heures sup. exonérées','Si indiquées sur la fiche')}
+      ${f('cumulNetImposable','Cumul net imposable','Utile sur la fiche de décembre')}
+    </div>
+    <div style="margin-top:12px"><label>Notes</label><textarea id="f_notes" rows="2">${esc(p.notes)}</textarea></div>
+    <div class="row" style="margin-top:16px"><span class="sp"></span>
+      <button class="btn sec" onclick="closeModal()">Annuler</button>
+      <button class="btn" onclick="savePayslip('${id||''}')">${p.toCheck?'Valider':'Enregistrer'}</button></div>
+  </div></div>`;
+}
+function closeModal(){ $('#modalRoot').innerHTML=''; }
+function savePayslip(id){
+  const g = k => $('#f_'+k).value;
+  const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false };
+  for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','heuresSup','cumulNetImposable']) data[k] = g(k)==='' ? '' : num(g(k));
+  const dup = db.payslips.find(x=>x.id!==id && x.year===data.year && x.month===data.month && x.employer===data.employer && x.declarant===data.declarant);
+  if(dup && !confirm('Une fiche existe déjà pour ce mois et cet employeur. Enregistrer quand même ?')) return;
+  if(id) Object.assign(db.payslips.find(x=>x.id===id), data);
+  else db.payslips.push({id:uid(), ...data});
+  year = data.year; save(); closeModal(); render();
+}
+
+/* ===================== Impôts ===================== */
+function bareme(q, tr){ let t=0; tr.forEach(([low,rate],i)=>{ const up = tr[i+1]?.[0] ?? Infinity; if(q>low) t += (Math.min(q,up)-low)*rate; }); return t; }
+function computeTax(y){
+  const cfg = yearCfg(y), {p, exact, from} = paramsFor(y), s = slipsOf(y);
+  const decl = cfg.couple ? ['1','2'] : ['1'];
+  const per = decl.map(d=>{
+    const a = s.filter(x=>x.declarant===d);
+    const salaires = sum(a,x=>x.netImposable), hs = sum(a,x=>x.heuresSup);
+    const abat = salaires>0 ? Math.min(salaires, Math.min(p.abatMax, Math.max(p.abatMin, salaires*0.10))) : 0;
+    const fr = num(cfg.fraisReels[d]);
+    const useFR = fr > abat;
+    return { d, salaires, hs, abat, fr, useFR, deduction: useFR?fr:abat, net: salaires-(useFR?fr:abat), pas: sum(a,x=>x.pas), n:a.length };
+  });
+  const R = Math.floor(sum(per,x=>x.net) + num(cfg.autres));
+  const parts = Math.max(cfg.couple?2:1, num(cfg.parts)||1), base = cfg.couple?2:1;
+  const full = bareme(R/parts, p.tranches)*parts;
+  const ref = bareme(R/base, p.tranches)*base;
+  const plafonne = ref - p.plafondQF*(parts-base)*2;
+  let impot = Math.max(full, plafonne);
+  const seuil = cfg.couple ? p.decoteCouple : p.decoteSeul;
+  const decote = impot < seuil/p.decoteTaux ? Math.max(0, seuil - p.decoteTaux*impot) : 0;
+  let net = Math.max(0, impot - decote); if(net < 61) net = 0;
+  const pas = sum(s,x=>x.pas);
+  return { cfg, p, exact, from, per, R, parts, impotBrut:impot, decote, net:Math.round(net), plafonnementActif: plafonne>full, pas, solde: Math.round(net) - pas,
+           tauxMoyen: R ? net/R : 0 };
+}
+function renderTax(){
+  const t = computeTax(year), c = t.cfg;
+  const cases = {'1':{sal:'1AJ',fr:'1AK',hs:'1GH'}, '2':{sal:'1BJ',fr:'1BK',hs:'1HH'}};
+  const checks = t.per.map(x=>{
+    const dec = slipsOf(year).filter(p=>p.declarant===x.d && p.month===12 && num(p.cumulNetImposable)>0);
+    const cum = sum(dec,p=>p.cumulNetImposable);
+    return dec.length && Math.abs(cum - x.salaires) > 1 ? `<div class="box">${esc(db.names[x.d])} : la somme des fiches (${eur(x.salaires)}) diffère du cumul net imposable de décembre (${eur(cum)}). Une fiche manque peut-être, ou un montant est à corriger.</div>` : '';
+  }).join('');
+  $('#app').innerHTML = `
+  <div class="card"><h2>Situation du foyer — revenus ${year} (déclaration ${year+1})</h2>
+    <div class="grid">
+      <div><label>Situation</label><select onchange="setCfg('couple',this.value==='1')"><option value="0" ${!c.couple?'selected':''}>Célibataire / divorcé·e / veuf·ve</option><option value="1" ${c.couple?'selected':''}>Marié·e / pacsé·e (imposition commune)</option></select></div>
+      <div><label>Nombre de parts</label><input type="number" step="0.5" min="1" value="${c.parts}" onchange="setCfg('parts',num(this.value))"><div class="muted">Ex. couple + 2 enfants = 3</div></div>
+      ${t.per.map(x=>`<div><label>Frais réels ${esc(db.names[x.d])} (€)</label><input inputmode="decimal" value="${c.fraisReels[x.d]||''}" placeholder="0" onchange="setFR('${x.d}',num(this.value))"><div class="muted">Laisser vide pour l'abattement de 10 %</div></div>`).join('')}
+      <div><label>Autres revenus imposables nets (€)</label><input inputmode="decimal" value="${c.autres||''}" placeholder="0" onchange="setCfg('autres',num(this.value))"></div>
+    </div>
+  </div>
+  ${checks}
+  <div class="card"><h2>📝 À reporter sur la déclaration (formulaire 2042)</h2>
+    <div class="tw"><table><tr><th>Case</th><th>Libellé</th><th class="n">Montant</th></tr>
+    ${t.per.map(x=>`
+      <tr><td><span class="case">${cases[x.d].sal}</span></td><td>Salaires — ${esc(db.names[x.d])} <span class="muted">(${x.n} fiche(s))</span></td><td class="n"><b>${eur0(Math.round(x.salaires))}</b></td></tr>
+      ${x.hs?`<tr><td><span class="case">${cases[x.d].hs}</span></td><td>Heures sup. exonérées — ${esc(db.names[x.d])}${x.hs>t.p.hsMax?` <span class="tag w">au-delà de ${eur0(t.p.hsMax)}, l'excédent est imposable</span>`:''}</td><td class="n">${eur0(Math.round(x.hs))}</td></tr>`:''}
+      ${x.useFR?`<tr><td><span class="case">${cases[x.d].fr}</span></td><td>Frais réels — ${esc(db.names[x.d])}</td><td class="n">${eur0(Math.round(x.fr))}</td></tr>`:''}`).join('')}
+    </table></div>
+    <div class="box info">Ces montants sont normalement déjà pré-remplis par l'administration : comparez-les et corrigez si besoin. L'impôt déjà prélevé par vos employeurs (cases 8HV / 8IV) est aussi pré-rempli.</div>
+  </div>
+  <div class="card"><h2>Frais réels ou abattement de 10 % ?</h2>
+    <div class="tw"><table><tr><th></th><th class="n">Salaires</th><th class="n">Abattement 10 %</th><th class="n">Frais réels saisis</th><th>Le plus avantageux</th></tr>
+    ${t.per.map(x=>`<tr><td>${esc(db.names[x.d])}</td><td class="n">${eur0(x.salaires)}</td><td class="n">${eur0(x.abat)}</td><td class="n">${eur0(x.fr)}</td>
+      <td>${x.useFR?`<span class="tag ok">Frais réels (+${eur0(x.fr-x.abat)} déduits)</span>`:`<span class="tag">Abattement 10 %</span>`}</td></tr>`).join('')}
+    </table></div>
+    <p class="muted">Frais réels : trajets domicile-travail (barème kilométrique), repas, formation… à justifier en cas de contrôle.</p>
+  </div>
+  <div class="card"><h2>Estimation de l'impôt</h2>
+    ${!t.exact?`<div class="box">Barème ${year} non renseigné : calcul fait avec celui des revenus ${t.from}. Mettez-le à jour dans « Paramètres » quand il est publié.</div>`:''}
+    <div class="grid">
+      <div><label>Revenu net imposable</label><div class="big">${eur0(t.R)}</div></div>
+      <div><label>Impôt estimé</label><div class="big">${eur0(t.net)}</div><div class="muted">Taux moyen ${(t.tauxMoyen*100).toFixed(1)} %${t.decote?` · décote ${eur0(t.decote)}`:''}${t.plafonnementActif?' · plafonnement QF':''}</div></div>
+      <div><label>Déjà prélevé à la source</label><div class="big">${eur0(t.pas)}</div></div>
+      <div><label>${t.solde>0?'Reste à payer':'Remboursement attendu'}</label><div class="big" style="color:${t.solde>0?'var(--bad)':'var(--ok)'}">${eur0(Math.abs(t.solde))}</div></div>
+    </div>
+    <p class="muted">Estimation simplifiée (barème progressif, quotient familial et son plafonnement, décote). Ne tient pas compte des réductions/crédits d'impôt (dons, emploi à domicile, garde d'enfants…), des acomptes hors salaire ni de la contribution sur les hauts revenus. Le simulateur officiel d'impots.gouv.fr fait foi.</p>
+  </div>`;
+}
+function setCfg(k,v){ yearCfg(year)[k]=v; if(k==='couple'){ const c=yearCfg(year); c.parts=Math.max(c.parts, v?2:1); if(!v && c.parts===2) c.parts=1; } save(); render(); }
+function setFR(d,v){ yearCfg(year).fraisReels[d]=v; save(); render(); }
+
+/* ===================== Paramètres ===================== */
+function renderSettings(){
+  const {p, exact, from} = paramsFor(year);
+  $('#app').innerHTML = `
+  <div class="card"><h2>Déclarants</h2><div class="grid">
+    <div><label>Nom déclarant 1</label><input value="${esc(db.names[1])}" onchange="db.names[1]=this.value;save()"></div>
+    <div><label>Nom déclarant 2 (conjoint·e)</label><input value="${esc(db.names[2])}" onchange="db.names[2]=this.value;save()"></div>
+  </div></div>
+  <div class="card"><h2>Barème fiscal — revenus ${year}</h2>
+    ${exact?'':`<div class="box">Pas de barème enregistré pour ${year} : valeurs reprises de ${from}. Modifiez puis enregistrez pour créer le barème ${year}.</div>`}
+    <p class="muted">Valeurs publiées chaque année dans la loi de finances (impots.gouv.fr › « Barème de l'impôt sur le revenu »).</p>
+    <div class="tw"><table><tr><th>Tranche à partir de (€)</th><th>Taux (%)</th></tr>
+      ${p.tranches.map((t,i)=>`<tr><td><input id="tr_l${i}" value="${t[0]}"></td><td><input id="tr_r${i}" value="${+(t[1]*100).toFixed(2)}"></td></tr>`).join('')}
+    </table></div>
+    <div class="grid" style="margin-top:12px">
+      ${[['abatMin','Abattement 10 % — minimum'],['abatMax','Abattement 10 % — maximum'],['plafondQF','Plafond par demi-part'],['decoteSeul','Décote — seuil personne seule'],['decoteCouple','Décote — seuil couple'],['decoteTaux','Décote — taux (ex. 0.4525)'],['hsMax','Heures sup. exonérées — plafond']]
+        .map(([k,l])=>`<div><label>${l}</label><input id="pa_${k}" value="${p[k]}"></div>`).join('')}
+    </div>
+    <div class="row" style="margin-top:14px"><span class="sp"></span><button class="btn" onclick="saveParams()">Enregistrer le barème ${year}</button></div>
+  </div>
+  <div class="card"><h2>Sauvegarde</h2>
+    <p class="muted">Toutes vos données restent sur cet appareil, dans l'application (rien n'est envoyé sur internet). ⚠️ Si vous supprimez l'icône de l'écran d'accueil, les données sont effacées : exportez régulièrement une sauvegarde (« Exporter avec les PDF » → Enregistrer dans Fichiers / iCloud Drive).</p>
+    <p class="muted">Dernière sauvegarde exportée : <b>${db.lastBackup ? new Date(db.lastBackup).toLocaleDateString('fr-FR') : 'jamais'}</b></p>
+    <div class="row">
+      <button class="btn" onclick="exportJSON(false)">⬇ Exporter les données (JSON)</button>
+      <button class="btn sec" onclick="exportJSON(true)">⬇ Exporter avec les PDF</button>
+      <button class="btn sec" onclick="exportCSV()">⬇ Export CSV (tableur)</button>
+      <label class="btn sec" style="margin:0;color:var(--ink)">⬆ Restaurer une sauvegarde<input type="file" accept=".json,application/json" hidden onchange="importJSON(this.files[0])"></label>
+      <span class="sp"></span>
+      <button class="btn bad" onclick="wipe()">Tout effacer</button>
+    </div>
+  </div>`;
+}
+function saveParams(){
+  const old = paramsFor(year).p, np = {tranches: old.tranches.map((_,i)=>[num($('#tr_l'+i).value), num($('#tr_r'+i).value)/100])};
+  for(const k of ['abatMin','abatMax','plafondQF','decoteSeul','decoteCouple','decoteTaux','hsMax']) np[k]=num($('#pa_'+k).value);
+  db.params[year]=np; save(); render(); alert(`Barème des revenus ${year} enregistré.`);
+}
+async function download(name, content, type){
+  const file = new File([content], name, {type});
+  if(navigator.canShare && navigator.canShare({files:[file]})){
+    try{ await navigator.share({files:[file], title:name}); return; }catch(e){ if(e.name==='AbortError') return; }
+  }
+  const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); a.remove();
+}
+const blobToB64 = b => new Promise(r=>{const f=new FileReader(); f.onload=()=>r(f.result); f.readAsDataURL(b);});
+async function exportJSON(withPdf){
+  const out = JSON.parse(JSON.stringify(db));
+  if(withPdf){ out.pdfs={}; for(const p of db.payslips) if(p.pdfId){ const b=await pdfGet(p.pdfId); if(b) out.pdfs[p.pdfId]=await blobToB64(b); } }
+  await download(`fiches-de-paie-sauvegarde-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(out), 'application/json');
+  db.lastBackup = Date.now(); save(); render();
+}
+function exportCSV(){
+  const cols=['year','month','employer','declarant','brut','netImposable','netAvantImpot','pas','netPaye','heuresSup','cumulNetImposable','notes'];
+  const head=['Année','Mois','Employeur','Déclarant','Brut','Net imposable','Net avant impôt','PAS','Net payé','Heures sup exo','Cumul net imposable','Notes'];
+  const cell = v => typeof v==='number' ? String(v).replace('.',',') : `"${String(v??'').replace(/"/g,'""')}"`;
+  const rows = [...db.payslips].sort((a,b)=>a.year-b.year||a.month-b.month).map(p=>cols.map(c=>cell(p[c])).join(';'));
+  download('fiches-de-paie.csv', '﻿'+[head.join(';'),...rows].join('\n'), 'text/csv');
+}
+async function importJSON(file){
+  if(!file) return;
+  try{
+    const d = JSON.parse(await file.text());
+    if(!Array.isArray(d.payslips)) throw new Error('format');
+    if(!confirm(`Remplacer les données actuelles par cette sauvegarde (${d.payslips.length} fiches) ?`)) return;
+    if(d.pdfs){ for(const [id,url] of Object.entries(d.pdfs)) await pdfPut(id, await (await fetch(url)).blob()); delete d.pdfs; }
+    db = Object.assign(blank(), d); save(); year = pickDefaultYear(); render(); alert('Sauvegarde restaurée.');
+  }catch(e){ alert("Fichier de sauvegarde invalide."); }
+}
+async function wipe(){
+  if(!confirm('Effacer définitivement toutes les fiches, PDF et réglages de ce navigateur ?')) return;
+  await pdfClear(); localStorage.removeItem(LS_KEY); db = blank(); year = new Date().getFullYear(); render();
+}
+
+render();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if(navigator.storage && navigator.storage.persist) navigator.storage.persist();
+</script>
+</body>
+</html>
