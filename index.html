@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<title>Mes fiches de paie &amp; impôts</title>
+<title>Mes fiches de paie</title>
 <script src="lib/pdf.min.js"></script>
 <style>
   :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mut:#6b7380;--line:#e3e6eb;--acc:#2f5bd3;--ok:#1f8a4c;--warn:#b7791f;--bad:#c0392b}
@@ -78,7 +78,7 @@
 </head>
 <body>
 <header>
-  <h1>💼 Mes fiches de paie &amp; impôts</h1>
+  <h1>💼 Mes fiches de paie</h1>
   <nav id="nav"></nav>
   <span class="sp"></span>
   <div class="syncw">
@@ -618,8 +618,12 @@ async function finishScan(){
 }
 
 /* ===================== Rendu ===================== */
-const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],['tax','Impôts'],['settings','Paramètres']];
+// Partie impôts (estimation, déclaration 2042, frais réels, barèmes) masquée pour l'instant :
+// passer à true pour la réafficher. Le code et les données saisies sont conservés.
+const SHOW_TAX = false;
+const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],...(SHOW_TAX ? [['tax','Impôts']] : []),['settings','Paramètres']];
 function render(){
+  if(!SHOW_TAX && tab==='tax') tab = 'dash';
   $('#nav').innerHTML = TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
   const ys = new Set(db.payslips.map(p=>p.year)); ys.add(year); ys.add(new Date().getFullYear());
   $('#yearSel').innerHTML = [...ys].sort((a,b)=>b-a).map(y=>`<option ${y==year?'selected':''}>${y}</option>`).join('');
@@ -940,7 +944,7 @@ function renderSettings(){
     <div><label>Nom déclarant 1</label><input value="${esc(db.names[1])}" onchange="db.names[1]=this.value;db.names._t=now();save()"></div>
     <div><label>Nom déclarant 2 (conjoint·e)</label><input value="${esc(db.names[2])}" onchange="db.names[2]=this.value;db.names._t=now();save()"></div>
   </div></div>
-  <div class="card"><h2>Barème fiscal — revenus ${year}</h2>
+  ${SHOW_TAX ? `<div class="card"><h2>Barème fiscal — revenus ${year}</h2>
     ${exact?'':`<div class="box">Pas de barème enregistré pour ${year} : valeurs reprises de ${from}. Modifiez puis enregistrez pour créer le barème ${year}.</div>`}
     <p class="muted">Valeurs publiées chaque année dans la loi de finances (impots.gouv.fr › « Barème de l'impôt sur le revenu »).</p>
     <div class="tw"><table><tr><th>Tranche à partir de (€)</th><th>Taux (%)</th></tr>
@@ -959,7 +963,7 @@ function renderSettings(){
       </table></div>`; }).join('')}
     <div class="grid" style="margin-top:12px"><div><label>Majoration véhicule électrique (ex. 0.20)</label><input id="km_elec" inputmode="decimal" value="${(p.km||KM_DEFAULT).elecMaj}"></div></div>
     <div class="row" style="margin-top:14px"><span class="sp"></span><button class="btn" onclick="saveParams()">Enregistrer le barème ${year}</button></div>
-  </div>
+  </div>` : ''}
   ${syncCard()}
   <div class="card"><h2>Sauvegarde</h2>
     <p class="muted">Toutes vos données restent sur cet appareil, dans l'application (rien n'est envoyé sur internet). ⚠️ Si vous supprimez l'icône de l'écran d'accueil, les données sont effacées : exportez régulièrement une sauvegarde (« Exporter avec les PDF » → Enregistrer dans Fichiers / iCloud Drive).</p>
