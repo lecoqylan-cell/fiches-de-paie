@@ -489,18 +489,33 @@ function parseLeave(lines){
   // (« / » lu « 7 » par l'OCR sur les lignes du tableau : « 22.50 7 0.007 10.50 » → « 22.50 / 0.00 / 10.50 »)
   const L = lines.map(norm).map(x=>/^\W*(ACQUIS|TOTAL PRIS|PRIS|SOLDE)\b/.test(x) ? x.replace(/(\d[.,]\d\d)7(?=\s|$)/g, '$1 /').replace(/\s7\s/g, ' / ') : x), out = {};
   // Modèle « tableau » : lignes Acquis / Pris / Solde, colonnes CP N-1 / CP N / RTT séparées par « / »
-  const row = re => { const l = L.find(x=>re.test(x) && x.includes('/')); return l ? leaveNums(l.slice(l.search(re))) : []; };
-  const t = {acq: row(/\bACQUIS\b/), pris: row(/\bPRIS\b/), solde: row(/\bSOLDE\b/)};
-  const nCols = Math.max(t.acq.length, t.pris.length, t.solde.length);
-  if(nCols >= 2 && [t.acq, t.pris, t.solde].filter(a=>a.length >= 2).length >= 2){
+  // Chaque ligne est découpée sur les « / » : une case = une colonne. Une case illisible (aucun nombre net, ou
+  // plusieurs nombres collés par l'OCR) reste vide, au lieu de décaler toutes les valeurs suivantes d'une colonne.
+  // (ligne avec des « / », sinon ligne qui commence par l'intitulé : l'OCR a pu perdre tous les « / »)
+  const segs = (re, start) => { const l = L.find(x=>re.test(x) && x.includes('/')) || L.find(x=>start.test(x)); if(!l) return null;
+    const s = l.slice(l.search(re)).replace(re, '').replace(/^[\s:.]+/, ''); return s.split('/'); };
+  const nums = s => (s.match(/-?\d+[.,:]\d{1,2}(?!\d)/g) || []).map(x=>+x.replace(/[,:]/, '.')).filter(v=>v >= -40 && v <= 70);
+  const raw = {acq: segs(/\bACQUIS\b/, /^\W*ACQUIS\b/), pris: segs(/\bPRIS\b/, /^\W*(TOTAL )?PRIS\b/), solde: segs(/\bSOLDE\b/, /^\W*SOLDE\b/)};
+  // Nombre de colonnes : 3 si l'en-tête annonce la colonne RTT ou si une ligne a 3 cases, sinon 2
+  const nCols = Object.values(raw).some(a=>a && a.length >= 3) || L.some(x=>/\bCP\s*N\b.*\bR[TI]T\b/.test(x)) ? 3 : 2;
+  const cells = a => {
+    if(!a) return [];
+    if(a.length === nCols) return a.map((s, i)=>{ const n = nums(s); return n.length === 1 || (i === nCols - 1 && n.length >= 1) ? n[0] : null; });
+    // un « / » perdu : utilisable seulement s'il reste exactement un nombre par colonne (« 25.00 22.88 / 14.72 »)
+    // (et aucun autre chiffre parasite avant le « | » : « 26.00 / 6.22 12 0.20 » est illisible)
+    const s = a.join(' ').split('|')[0], n = nums(s), any = s.match(/\d[\d.,:]*/g) || [];
+    return n.length === nCols && any.length === nCols ? n : [];
+  };
+  const t = {acq: cells(raw.acq), pris: cells(raw.pris), solde: cells(raw.solde)};
+  if(Object.values(t).filter(a=>a.some(v=>v != null)).length >= 1 && Object.values(raw).some(a=>a && (a.length >= 2 || nums(a[0]).length === nCols))){
     LEAVE_KEYS.slice(0, Math.min(3, nCols)).forEach(([k], i)=>{
-      const c = {acq: t.acq[i], pris: t.pris[i], solde: t.solde[i]};
+      const c = {acq: t.acq[i] ?? null, pris: t.pris[i] ?? null, solde: t.solde[i] ?? null};
+      // solde supérieur à l'acquis : solde mal lu (« 50.7 » pour « 2.50 », « 30.40 » pour « 10.40 »)
+      if(c.solde != null && c.acq != null && c.pris != null && c.solde > c.acq + 0.01) c.solde = null;
       // une valeur illisible se déduit des deux autres
       if(c.acq == null && c.pris != null && c.solde != null) c.acq = round2(c.pris + c.solde);
       if(c.pris == null && c.acq != null && c.solde != null) c.pris = round2(c.acq - c.solde);
       if(c.solde == null && c.acq != null && c.pris != null) c.solde = round2(c.acq - c.pris);
-      // solde supérieur à l'acquis alors que des jours ont été pris : solde mal lu (« 50.7 » pour « 2.50 »)
-      if(c.solde != null && c.acq != null && c.pris > 0 && c.solde > c.acq + 0.01) c.solde = round2(c.acq - c.pris);
       if(c.acq != null || c.pris != null || c.solde != null) out[k] = c;
     });
     return out;
