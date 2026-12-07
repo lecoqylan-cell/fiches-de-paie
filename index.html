@@ -414,7 +414,43 @@ function parsePayslip(lines, {ocr=false, employers=[]}={}){
       if(emp) r.employer = emp.replace(/\s{2,}/g,' ').trim();
     }
   }
+  r.leave = parseLeave(lines);
   return r;
+}
+/* ---------- Congés payés et RTT : compteurs acquis / pris / solde imprimés sur la fiche ---------- */
+const LEAVE_KEYS = [['cpN1','CP N-1','Congés de l\'année précédente'],['cpN','CP N','Congés de l\'année en cours'],['rtt','RTT','']];
+const LEAVE_FIELDS = [['acq','Acquis'],['pris','Pris'],['solde','Solde']];
+// Nombres de jours d'une ligne ; une valeur hors de -40 … 70 jours est une erreur de lecture (« 724,96 »)
+const leaveNums = s => (s.match(/-?\d+[.,]\d{1,2}(?!\d)/g) || []).map(x=>+x.replace(',', '.')).map(v=>v >= -40 && v <= 70 ? v : null);
+// Vrai si le compteur est cohérent : acquis − pris = solde
+const leaveOk = c => !!c && LEAVE_FIELDS.every(([f])=>typeof c[f] === 'number') && Math.abs(c.acq - c.pris - c.solde) < 0.05;
+function parseLeave(lines){
+  const L = lines.map(norm), out = {};
+  // Modèle « tableau » : lignes Acquis / Pris / Solde, colonnes CP N-1 / CP N / RTT séparées par « / »
+  const row = re => { const l = L.find(x=>re.test(x) && x.includes('/')); return l ? leaveNums(l.slice(l.search(re))) : []; };
+  const t = {acq: row(/\bACQUIS\b/), pris: row(/\bPRIS\b/), solde: row(/\bSOLDE\b/)};
+  const nCols = Math.max(t.acq.length, t.pris.length, t.solde.length);
+  if(nCols >= 2 && [t.acq, t.pris, t.solde].filter(a=>a.length >= 2).length >= 2){
+    LEAVE_KEYS.slice(0, Math.min(3, nCols)).forEach(([k], i)=>{
+      const c = {acq: t.acq[i], pris: t.pris[i], solde: t.solde[i]};
+      // une valeur illisible se déduit des deux autres
+      if(c.acq == null && c.pris != null && c.solde != null) c.acq = round2(c.pris + c.solde);
+      if(c.pris == null && c.acq != null && c.solde != null) c.pris = round2(c.acq - c.solde);
+      if(c.solde == null && c.acq != null && c.pris != null) c.solde = round2(c.acq - c.pris);
+      if(c.acq != null || c.pris != null || c.solde != null) out[k] = c;
+    });
+    return out;
+  }
+  // Modèle « une ligne par compteur » : « CP A-1 jrs 25.00 25.00 0.00 », « CP En cours … », « RTT … »
+  const labels = {cpN1: /\bCP\s*[AN]\s*[-–]?\s*[1LI4]\b/, cpN: /\bCP\s*[EF]N\s*COURS\b|\bCP\s*N\b(?!\s*[-–]?\s*1)/, rtt: /\bRTT\b/};
+  for(const [k, re] of Object.entries(labels)){
+    const cands = L.filter(x=>re.test(x) && !/\d{6}-\d{6}/.test(x))
+      .map(x=>leaveNums(x.slice(x.search(re)))).filter(a=>a.length >= 3)
+      .map(a=>({acq:a[0], pris:a[1], solde:a[2]}));
+    const c = cands.find(leaveOk) || cands[0];
+    if(c) out[k] = c;
+  }
+  return out;
 }
 // Mois deviné d'après le nom du fichier (« 11 Employeur Novembre.pdf ») quand la fiche ne l'indique pas lisiblement
 function monthFromName(name){
@@ -449,7 +485,7 @@ async function importFiles(files){
     if(r.derived?.length) notes.push('Calculé : ' + r.derived.join(', ') + '.');
     const p = { id:uid(), year:r.year||year, month:r.month||1, employer:r.employer||lastEmp, declarant, declAuto: !!decl,
       brut:r.brut??'', netImposable:r.netImposable??'', netAvantImpot:r.netAvantImpot??'', pas:r.pas??'',
-      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', notes: notes.join(' '), fileName:f.name,
+      netPaye:r.netPaye??'', heuresSup:'', cumulNetImposable:r.cumulNetImposable??'', leave: r.leave || {}, notes: notes.join(' '), fileName:f.name,
       toCheck:true, pdfId:uid(), updatedAt:now() };
     await pdfPut(p.pdfId, f);
     db.payslips.push(p); added.push(p);
@@ -493,6 +529,7 @@ async function rereadAll(){
       if(r.month) p.month = r.month; else if(mf) p.month = mf;
       if(r.year) p.year = r.year;
       if(r.employer) p.employer = r.employer;
+      if(r.leave && Object.keys(r.leave).length) p.leave = {...(p.leave||{}), ...r.leave};
       const decl = detectDeclarant(ex.lines);
       if(decl){ p.declarant = decl; p.declAuto = true; }
       // Notes : on remplace les mentions automatiques, on garde ce que vous avez écrit
@@ -621,13 +658,13 @@ async function finishScan(){
 // Partie impôts (estimation, déclaration 2042, frais réels, barèmes) masquée pour l'instant :
 // passer à true pour la réafficher. Le code et les données saisies sont conservés.
 const SHOW_TAX = false;
-const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],...(SHOW_TAX ? [['tax','Impôts']] : []),['settings','Paramètres']];
+const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],['leave','Congés'],...(SHOW_TAX ? [['tax','Impôts']] : []),['settings','Paramètres']];
 function render(){
   if(!SHOW_TAX && tab==='tax') tab = 'dash';
   $('#nav').innerHTML = TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
   const ys = new Set(db.payslips.map(p=>p.year)); ys.add(year); ys.add(new Date().getFullYear());
   $('#yearSel').innerHTML = [...ys].sort((a,b)=>b-a).map(y=>`<option ${y==year?'selected':''}>${y}</option>`).join('');
-  ({dash:renderDash, slips:renderSlips, tax:renderTax, settings:renderSettings})[tab]();
+  ({dash:renderDash, slips:renderSlips, leave:renderLeave, tax:renderTax, settings:renderSettings})[tab]();
   renderSyncLast();
 }
 $('#yearSel').onchange = e => { year = +e.target.value; render(); };
@@ -698,6 +735,82 @@ function renderSlips(){
   bindDrop();
 }
 
+/* ===================== Congés payés et RTT ===================== */
+const jours = v => v == null || v === '' ? '—' : (+v).toLocaleString('fr-FR', {maximumFractionDigits:2});
+const hasLeave = p => p.leave && Object.keys(p.leave).length > 0;
+// Selon l'employeur, un compteur est imprimé de deux façons :
+//  - « cumul » : acquis et pris depuis le début de la période, solde = acquis − pris ;
+//  - « mensuel » : mouvements du mois, solde = solde du mois précédent + acquis − pris.
+// On reconnaît la façon de faire sur l'ensemble des fiches, puis on en déduit les jours pris chaque mois.
+const chainOk = (c, prev) => !!c && !!prev && [c.acq, c.pris, c.solde, prev.solde].every(v=>typeof v === 'number') && Math.abs(prev.solde + c.acq - c.pris - c.solde) < 0.05;
+function leaveMode(all, k){
+  let cum = 0, men = 0;
+  all.forEach((p, i)=>{ const c = p.leave?.[k]; if(leaveOk(c)) cum++; if(chainOk(c, all[i-1]?.leave?.[k])) men++; });
+  return men > cum ? 'mensuel' : 'cumul';
+}
+// Jours pris sur la fiche p (compteur k), d'après la fiche précédente prev ; null si inconnu
+function leaveTaken(k, mode, p, prev){
+  const c = p.leave?.[k], pc = prev?.leave?.[k];
+  if(c?.pris == null) return null;
+  if(mode === 'mensuel') return c.pris;
+  if(pc?.pris == null) return null;
+  const d = round2(c.pris - pc.pris);
+  return d < -0.01 ? c.pris : d;   // le cumul baisse : nouvelle période (juin pour les CP, janvier pour les RTT)
+}
+const addOrNull = (...v) => v.every(x=>x == null) ? null : round2(v.reduce((a,x)=>a + (x||0), 0));
+function renderLeave(){
+  // Un suivi par personne et par employeur (les compteurs repartent de zéro chez un nouvel employeur)
+  const groups = {};
+  for(const p of db.payslips.filter(hasLeave)) (groups[p.declarant + '|' + (p.employer||'—')] ||= []).push(p);
+  const cards = Object.values(groups).map(all=>{
+    all.sort((a,b)=>a.year-b.year || a.month-b.month);
+    const mode = Object.fromEntries(LEAVE_KEYS.map(([k])=>[k, leaveMode(all, k)]));
+    const rows = all.map((p, i)=>{
+      const prev = all[i-1], consecutive = prev && (p.year*12 + p.month) - (prev.year*12 + prev.month) === 1;
+      const t = k => leaveTaken(k, mode[k], p, prev);
+      // compteur incohérent : erreur de lecture probable
+      const bad = LEAVE_KEYS.some(([k])=>{ const c = p.leave[k]; if(!c) return false;
+        return mode[k] === 'mensuel' ? (prev?.leave?.[k] ? !chainOk(c, prev.leave[k]) : false) : !leaveOk(c); });
+      return { p, cp: addOrNull(t('cpN1'), t('cpN')), rtt: t('rtt'), gap: prev && !consecutive && mode.cpN !== 'mensuel', bad };
+    }).filter(x=>x.p.year == year);
+    if(!rows.length) return '';
+    const last = rows.at(-1).p, L = last.leave, p0 = rows[0].p;
+    const totCp = sum(rows, x=>x.cp), totRtt = sum(rows, x=>x.rtt);
+    const cpRest = (L.cpN1?.solde ?? null) == null && (L.cpN?.solde ?? null) == null ? null : (L.cpN1?.solde||0) + (L.cpN?.solde||0);
+    // Graphique : jours pris par mois
+    const W = 760, H = 150, bw = W/12, byM = MONTHS.map((_,i)=>rows.find(x=>x.p.month===i+1));
+    const max = Math.max(1, ...byM.map(x=>Math.max(x?.cp||0, x?.rtt||0)));
+    const bars = byM.map((x,i)=>{ const hc = (x?.cp||0)/max*(H-40), hr = (x?.rtt||0)/max*(H-40);
+      return `<g><title>${MONTHS[i]} — CP pris ${jours(x?.cp)} j, RTT pris ${jours(x?.rtt)} j</title>
+        <rect x="${i*bw+10}" y="${H-20-hc}" width="${bw/2-12}" height="${hc}" fill="#2f5bd3" rx="2"/>
+        <rect x="${i*bw+bw/2+2}" y="${H-20-hr}" width="${bw/2-12}" height="${hr}" fill="#e0a43a" rx="2"/>
+        <text x="${i*bw+bw/2}" y="${H-5}" text-anchor="middle">${MONTHS[i].slice(0,3)}</text></g>`; }).join('');
+    return `<div class="card"><h2>${esc(db.names[last.declarant]||last.declarant)} — ${esc(last.employer||'')}</h2>
+      <div class="kpis">
+        <div class="kpi"><div class="l">CP restants</div><div class="v">${jours(cpRest)} j</div><div class="muted">N-1 : ${jours(L.cpN1?.solde)} · N : ${jours(L.cpN?.solde)}</div></div>
+        <div class="kpi"><div class="l">RTT restants</div><div class="v">${jours(L.rtt?.solde)} j</div></div>
+        <div class="kpi"><div class="l">CP pris en ${year}</div><div class="v">${jours(totCp)} j</div></div>
+        <div class="kpi"><div class="l">RTT pris en ${year}</div><div class="v">${jours(totRtt)} j</div></div>
+      </div>
+      <p class="muted">Soldes d'après la fiche de ${MONTHS[last.month-1]} ${last.year}.${rows[0].cp == null ? ` Jours pris de ${MONTHS[p0.month-1]} inconnus (pas de fiche du mois précédent).` : ''}</p>
+      <svg viewBox="0 0 ${W} ${H}" width="100%">${bars}</svg>
+      <div class="row muted"><span><span class="tag" style="background:#2f5bd3;color:#fff">■</span> CP pris</span><span><span class="tag" style="background:#e0a43a;color:#fff">■</span> RTT pris</span></div>
+      <div class="tw" style="margin-top:10px"><table>
+        <tr><th>Mois</th><th class="n">CP pris</th><th class="n">RTT pris</th><th class="n">Solde CP N-1</th><th class="n">Solde CP N</th><th class="n">Solde RTT</th><th></th></tr>
+        ${rows.map(x=>`<tr class="${x.bad?'check':''}"><td>${MONTHS[x.p.month-1]}${x.bad?' <span class="tag w">à vérifier</span>':''}${x.gap?' <span class="muted">(depuis la fiche précédente)</span>':''}</td>
+          <td class="n">${jours(x.cp)}</td><td class="n">${jours(x.rtt)}</td>
+          <td class="n">${jours(x.p.leave.cpN1?.solde)}</td><td class="n">${jours(x.p.leave.cpN?.solde)}</td><td class="n">${jours(x.p.leave.rtt?.solde)}</td>
+          <td class="n"><button class="btn sec sm" onclick="editPayslip('${x.p.id}')">Modifier</button></td></tr>`).join('')}
+        <tr><th>Total ${year}</th><th class="n">${jours(totCp)}</th><th class="n">${jours(totRtt)}</th><th></th><th></th><th></th><th></th></tr>
+      </table></div></div>`;
+  }).join('');
+  const sansConges = slipsOf(year).filter(p=>!hasLeave(p)).length;
+  $('#app').innerHTML = (cards || `<div class="card"><h2>Congés payés et RTT — ${year}</h2>
+      <p class="muted">Aucun compteur de congés pour ${year}. Ils sont lus automatiquement sur les fiches importées.</p></div>`)
+    + (sansConges ? `<div class="box">${sansConges} fiche(s) de ${year} sans compteur de congés : utilisez « 🔄 Relire tous les PDF » dans « Fiches de paie », ou complétez-les via « Modifier ».</div>` : '')
+    + `<p class="muted">« À vérifier » : les compteurs de la fiche ne tombent pas juste (acquis − pris ≠ solde, ou solde différent du mois précédent + acquis − pris) : souvent une erreur de lecture du scan, à corriger via « Modifier ». Les jours pris par mois sont calculés d'une fiche à l'autre.</p>`;
+}
+
 function bindDrop(){
   const d = $('#drop'); if(!d) return;
   d.ondragover = e=>{e.preventDefault(); d.classList.add('over');};
@@ -739,6 +852,10 @@ function editPayslip(id){
       ${f('heuresSup','Heures sup. exonérées','Si indiquées sur la fiche')}
       ${f('cumulNetImposable','Cumul net imposable','Utile sur la fiche de décembre')}
     </div>
+    <h2 style="margin-top:18px">Congés payés et RTT <span class="muted">(en jours)</span></h2>
+    <div class="tw"><table><tr><th></th>${LEAVE_FIELDS.map(([,l])=>`<th class="n">${l}</th>`).join('')}</tr>
+      ${LEAVE_KEYS.map(([k,l,h])=>`<tr><td>${l}${h?`<div class="muted">${h}</div>`:''}</td>${LEAVE_FIELDS.map(([f])=>`<td><input id="l_${k}_${f}" inputmode="decimal" value="${esc(String(p.leave?.[k]?.[f] ?? '').replace('.', ','))}" placeholder="—"></td>`).join('')}</tr>`).join('')}
+    </table></div>
     <div style="margin-top:12px"><label>Notes</label><textarea id="f_notes" rows="2">${esc(p.notes)}</textarea></div>
     <div class="row" style="margin-top:16px"><span class="sp"></span>
       <button class="btn sec" onclick="closeModal()">Annuler</button>
@@ -758,19 +875,25 @@ async function rereadPdf(pdfId){
   const r = parsePayslip(ex.lines, {ocr: ex.ocr, employers: db.payslips.map(x=>x.employer)}); let n = 0;
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','cumulNetImposable'])
     if(r[k] != null){ $('#f_'+k).value = String(r[k]).replace('.', ','); n++; }
+  for(const [k, c] of Object.entries(r.leave || {})) for(const [f] of LEAVE_FIELDS) if(c[f] != null) $(`#l_${k}_${f}`).value = String(c[f]).replace('.', ',');
   if(r.month) $('#f_month').value = r.month;
   if(r.year) $('#f_year').value = r.year;
   if(r.employer && !$('#f_employer').value) $('#f_employer').value = r.employer;
   const decl = detectDeclarant(ex.lines);
   if(decl) $('#f_declarant').value = decl;
   if(!$('#f_notes').value){ const nt = []; if(ex.ocr) nt.push('Lu par OCR (PDF scanné) : vérifier chaque montant.'); if(r.derived.length) nt.push('Calculé : ' + r.derived.join(', ') + '.'); $('#f_notes').value = nt.join(' '); }
-  alert(n ? `${n} montant(s) lu(s)${ex.ocr ? ' par OCR' : ''}${r.month ? ' + la période' : ''}${decl ? ` · personne : ${db.names[decl]}` : ''}. Vérifiez-les avec le PDF, puis enregistrez.`
+  alert(n ? `${n} montant(s) lu(s)${ex.ocr ? ' par OCR' : ''}${r.month ? ' + la période' : ''}${Object.keys(r.leave||{}).length ? ' + les congés' : ''}${decl ? ` · personne : ${db.names[decl]}` : ''}. Vérifiez-les avec le PDF, puis enregistrez.`
           : "Aucun montant reconnu sur ce PDF : saisissez-les à la main.");
 }
 function savePayslip(id){
   const g = k => $('#f_'+k).value;
   const data = { month:+g('month'), year:+g('year'), employer:g('employer').trim(), declarant:g('declarant'), notes:g('notes'), toCheck:false, updatedAt:now() };
   for(const k of ['brut','netImposable','netAvantImpot','pas','netPaye','heuresSup','cumulNetImposable']) data[k] = g(k)==='' ? '' : num(g(k));
+  data.leave = {};
+  for(const [k] of LEAVE_KEYS){
+    const c = {}; for(const [f] of LEAVE_FIELDS){ const v = $(`#l_${k}_${f}`).value.trim(); if(v !== '') c[f] = num(v); }
+    if(Object.keys(c).length) data.leave[k] = c;
+  }
   const dup = db.payslips.find(x=>x.id!==id && x.year===data.year && x.month===data.month && x.employer===data.employer && x.declarant===data.declarant);
   if(dup && !confirm('Une fiche existe déjà pour ce mois et cet employeur. Enregistrer quand même ?')) return;
   if(id) Object.assign(db.payslips.find(x=>x.id===id), data);
