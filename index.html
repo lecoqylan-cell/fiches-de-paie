@@ -818,7 +818,7 @@ async function finishScan(){
 /* ===================== Rendu ===================== */
 // Partie impôts (estimation, déclaration 2042, frais réels, barèmes) masquée pour l'instant :
 // passer à true pour la réafficher. Le code et les données saisies sont conservés.
-const SHOW_TAX = false;
+const SHOW_TAX = true;
 const TABS = [['dash','Tableau de bord'],['slips','Fiches de paie'],['leave','Congés'],...(SHOW_TAX ? [['tax','Impôts']] : []),['settings','Paramètres']];
 function render(){
   if(!SHOW_TAX && tab==='tax') tab = 'dash';
@@ -1189,7 +1189,7 @@ function computeTax(y){
   const seuil = cfg.couple ? p.decoteCouple : p.decoteSeul;
   const decote = impot < seuil/p.decoteTaux ? Math.max(0, seuil - p.decoteTaux*impot) : 0;
   let net = Math.max(0, impot - decote); if(net < 61) net = 0;
-  const pas = sum(s,x=>x.pas);
+  const pas = sum(per, x=>x.pas);   // impôt prélevé des seuls déclarants du foyer fiscal (pas le 2e si célibataire)
   return { cfg, p, exact, from, per, R, parts, impotBrut:impot, decote, net:Math.round(net), plafonnementActif: plafonne>full, pas, solde: Math.round(net) - pas,
            tauxMoyen: R ? net/R : 0 };
 }
